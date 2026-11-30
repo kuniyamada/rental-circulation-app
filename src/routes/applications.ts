@@ -483,7 +483,7 @@ applications.get('/', async (c) => {
                   ? `<span class="inline-flex items-center gap-1 bg-gray-100 text-gray-500 text-xs font-semibold px-2 py-1 rounded whitespace-nowrap" title="この申請は既に再申請済です">✅ 再申請済</span>`
                   : ''
                 return `${divider}
-                <tr class="${rowClass}">
+                <tr class="${rowClass} app-row cursor-pointer" data-href="/applications/${app.id}" tabindex="0" title="クリックで詳細を開く（Ctrlキーを押しながらで別のタブ）">
                   <td class="px-3 py-1.5 text-gray-700 font-semibold whitespace-nowrap cursor-default" title="申請番号：${escAttr(app.application_number)}">${app.mansion_number != null ? String(app.mansion_number).padStart(3, '0') : '—'}</td>
                   <td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${app.mansion_name || app.title}</td>
                   <td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${app.applicant_name}</td>
@@ -495,7 +495,6 @@ applications.get('/', async (c) => {
                       ${(testBadge || resubmitBadge || motoukeAbadge || motoukeBbadge) ? `<span class="inline-flex items-center whitespace-nowrap">${testBadge}${resubmitBadge}${motoukeAbadge}${motoukeBbadge}</span>` : ''}
                       ${resubmitLink}
                       ${withdrawLink}
-                      <a href="/applications/${app.id}" class="text-[#396999] hover:underline text-xs whitespace-nowrap">詳細</a>
                     </div>
                   </td>
                 </tr>
@@ -505,6 +504,40 @@ applications.get('/', async (c) => {
           </tbody>
         </table>
       </div>
+      <script>
+        // 申請一覧：行のどこを押しても詳細を開く（行の中のボタン・リンクはそれぞれの働きを優先）
+        (function() {
+          const tbody = document.querySelector('tr.app-row') && document.querySelector('tr.app-row').parentElement;
+          if (!tbody) return;
+          function skip(e) {
+            if (e.target.closest('a, button, form, input, select, textarea, label, details, summary')) return true;
+            const sel = window.getSelection && window.getSelection();
+            if (sel && String(sel).length > 0) return true;  // 文字を選んでいるときは開かない
+            return false;
+          }
+          tbody.addEventListener('click', function(e) {
+            const row = e.target.closest('tr.app-row');
+            if (!row || skip(e)) return;
+            const href = row.getAttribute('data-href');
+            if (!href) return;
+            if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(href, '_blank');
+            else location.href = href;
+          });
+          tbody.addEventListener('auxclick', function(e) {   // マウスの真ん中のボタン → 別のタブ
+            if (e.button !== 1) return;
+            const row = e.target.closest('tr.app-row');
+            if (!row || skip(e)) return;
+            e.preventDefault();
+            window.open(row.getAttribute('data-href'), '_blank');
+          });
+          tbody.addEventListener('keydown', function(e) {      // キーボード：Enterで開く
+            if (e.key !== 'Enter') return;
+            const row = e.target.closest('tr.app-row');
+            if (!row || e.target !== row) return;
+            location.href = row.getAttribute('data-href');
+          });
+        })();
+      </script>
     </div>
   `
   return c.html(layout('申請一覧', content, user))
