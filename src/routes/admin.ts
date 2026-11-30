@@ -2888,6 +2888,13 @@ admin.get('/backup/download-legacy', async (c) => {
             END AS 支払先,
             a.budget_amount AS 金額（円）,
             a.commission_rate AS 手数料率（％）,
+            CASE
+              WHEN a.payment_target <> 'kumiai' THEN ''
+              WHEN a.fee_type = 'regulation' THEN '規定の通り'
+              WHEN a.commission_rate IS NOT NULL THEN '％'
+              WHEN a.budget_amount > 0 THEN '円'
+              ELSE 'なし'
+            END AS 手数料の種別,
             CASE a.status
               WHEN 'circulating' THEN '回覧中'
               WHEN 'completed'   THEN '完了'

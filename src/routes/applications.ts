@@ -802,7 +802,7 @@ applications.get('/new', async (c) => {
   const newErrKey = c.req.query('error') || ''
   const NEW_ERRORS: Record<string, string> = {
     mansion_required: 'マンションを選んでください（必須です）',
-    fee_type_required: '手数料の種別（円 / ％ / なし）を選んでください',
+    fee_type_required: '手数料の種別（円 / ％ / なし / 規定の通り）を選んでください',
     fee_amount_required: '手数料（円）を入力してください',
     fee_rate_required: '手数料（％）を入力してください',
     fee_required: '手数料を入力してください',
@@ -1140,7 +1140,7 @@ applications.get('/new', async (c) => {
           <div id="amountFields" class="hidden">
             <p class="text-xs text-gray-500 mb-2">手数料の種別を選択してください <span class="text-red-500">*</span></p>
 
-            <!-- 三択ラジオ（円 / ％ / なし）-->
+            <!-- 四択ラジオ（円 / ％ / なし / 規定の通り）-->
             <div class="flex flex-wrap gap-4 mb-3">
               <label class="flex items-center gap-2 cursor-pointer">
                 <input type="radio" name="fee_type" value="amount" onchange="updateFeeTypeUI()"
@@ -1156,6 +1156,11 @@ applications.get('/new', async (c) => {
                 <input type="radio" name="fee_type" value="none" onchange="updateFeeTypeUI()"
                   class="w-4 h-4 text-[#396999]">
                 <span class="text-sm">なし</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="fee_type" value="regulation" onchange="updateFeeTypeUI()"
+                  class="w-4 h-4 text-[#396999]">
+                <span class="text-sm">規定の通り<span class="text-xs text-gray-500">（定期点検のみ使用すること）</span></span>
               </label>
             </div>
 
@@ -1188,6 +1193,7 @@ applications.get('/new', async (c) => {
             </div>
             <p id="feeValidationMsg" class="hidden text-xs text-red-500 mt-1.5">⚠ 手数料の種別を選択し、必要な金額/率を入力してください</p>
             <p id="feeNoneMsg" class="hidden text-xs text-gray-600 mt-1.5 bg-gray-50 border border-gray-200 rounded px-2 py-1.5">ℹ️ 手数料なし（0円）として申請されます</p>
+            <p id="feeRegulationMsg" class="hidden text-xs text-gray-600 mt-1.5 bg-gray-50 border border-gray-200 rounded px-2 py-1.5">ℹ️ 手数料は「規定の通り」として申請されます（定期点検のみ使用してください）</p>
           </div>
 
           <!-- 回覧・承認先 -->
@@ -1545,12 +1551,14 @@ applications.get('/new', async (c) => {
           //      - 両方0/null → 'none'
           const budgetAmt = ${resubmitSource.budget_amount != null ? resubmitSource.budget_amount : 'null'}
           const commissionRate = ${resubmitSource.commission_rate != null ? resubmitSource.commission_rate : 'null'}
+          const srcFeeType = ${JSON.stringify(resubmitSource.fee_type || null)}
           setTimeout(function() {
             if (payTarget === 'td') return  // 会社(TD)は手数料欄非表示のため何もしない
 
             // まず種別ラジオを復元
             let feeType = 'none'
-            if (commissionRate != null) feeType = 'rate'
+            if (srcFeeType === 'regulation') feeType = 'regulation'
+            else if (commissionRate != null) feeType = 'rate'
             else if (budgetAmt != null && Number(budgetAmt) > 0) feeType = 'amount'
 
             const radio = document.querySelector('input[name="fee_type"][value="' + feeType + '"]')
@@ -1996,6 +2004,7 @@ applications.get('/new', async (c) => {
           const nMsg = document.getElementById('feeNoneMsg')
           const vMsg = document.getElementById('feeValidationMsg')
           nMsg?.classList.add('hidden')
+          document.getElementById('feeRegulationMsg')?.classList.add('hidden')
           vMsg?.classList.add('hidden')
         } else {
           // 管理組合に切り替わったら三択UIを初期状態に整える
@@ -2177,6 +2186,8 @@ applications.get('/new', async (c) => {
         const validMsg = document.getElementById('feeValidationMsg')
 
         if (!amountBox || !rateBox) return
+        const regMsg = document.getElementById('feeRegulationMsg')
+        regMsg?.classList.add('hidden')
 
         const setEnabled = (box, input, enabled) => {
           if (enabled) {
@@ -2208,6 +2219,13 @@ applications.get('/new', async (c) => {
           setEnabled(rateBox, commissionEl, false)
           if (budgetHidden) budgetHidden.value = ''
           noneMsg?.classList.remove('hidden')
+        } else if (feeType === 'regulation') {
+          // 規定の通り：金額・率は入れない
+          setEnabled(amountBox, budgetEl, false)
+          setEnabled(rateBox, commissionEl, false)
+          if (budgetHidden) budgetHidden.value = ''
+          noneMsg?.classList.add('hidden')
+          regMsg?.classList.remove('hidden')
         } else {
           // 未選択
           setEnabled(amountBox, budgetEl, false)
@@ -2233,7 +2251,7 @@ applications.get('/new', async (c) => {
         budgetEl.required = false
         commissionEl.required = false
 
-        if (feeType === 'none' || !feeType) {
+        if (feeType === 'none' || feeType === 'regulation' || !feeType) {
           msg?.classList.add('hidden')
           budgetEl.classList.remove('border-red-400')
           commissionEl.classList.remove('border-red-400')
@@ -2297,14 +2315,14 @@ applications.get('/new', async (c) => {
         // Q1: 種別自体が未選択 → NG
         if (!feeType) {
           if (msg) {
-            msg.textContent = '⚠ 手数料の種別（円 / ％ / なし）を選択してください'
+            msg.textContent = '⚠ 手数料の種別（円 / ％ / なし / 規定の通り）を選択してください'
             msg.classList.remove('hidden')
           }
           document.querySelector('input[name="fee_type"]')?.focus()
           return false
         }
         // Q2: なし → OK
-        if (feeType === 'none') return true
+        if (feeType === 'none' || feeType === 'regulation') return true
 
         // Q3: 円/％の場合、対応する入力欄に値があるか
         const budget = document.getElementById('budgetAmountHidden')?.value ||
@@ -2392,7 +2410,7 @@ applications.post('/', async (c) => {
   //   元請セット申請Bは金額自動設定のためスキップ
   if (body.payment_target !== 'td' && !fromMotoukeId) {
     const feeType = body.fee_type
-    if (!feeType || !['amount', 'rate', 'none'].includes(String(feeType))) {
+    if (!feeType || !['amount', 'rate', 'none', 'regulation'].includes(String(feeType))) {
       return c.redirect('/applications/new?error=fee_type_required')
     }
     if (feeType === 'amount') {
@@ -2510,6 +2528,9 @@ applications.post('/', async (c) => {
     effectiveCommissionRate = null
   }
   const effectiveTdType = fromMotoukeId ? null : (body.td_type || null)
+  // 手数料の種別を記録（「規定の通り」と「なし」はどちらも金額0のため、種別で見分ける）
+  const storedFeeType = (fromMotoukeId || body.payment_target === 'td') ? null
+    : (['amount', 'rate', 'none', 'regulation'].includes(String(feeType)) ? String(feeType) : null)
 
   // === テスト申請フラグ判定 ===
   // 元請セット申請Bの場合、元申請のis_testを引き継ぐ
@@ -2526,8 +2547,8 @@ applications.post('/', async (c) => {
     INSERT INTO applications (
       application_number, title, mansion_id, applicant_id, circulation_start_date,
       payment_target, account_item, td_type, kumiai_amount, gyosha_amount, budget_amount,
-      commission_rate, remarks, status, current_step, resubmit_count, original_application_id, is_test
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'circulating', 1, 0, ?, ?)
+      commission_rate, remarks, status, current_step, resubmit_count, original_application_id, is_test, fee_type
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'circulating', 1, 0, ?, ?, ?)
   `).bind(
     appNumber,
     body.title || '',
@@ -2543,7 +2564,8 @@ applications.post('/', async (c) => {
     effectiveCommissionRate,
     body.remarks || null,
     fromMotoukeId,
-    isTestFlag
+    isTestFlag,
+    storedFeeType
   ).run()
 
   const appId = result.meta.last_row_id
@@ -3083,6 +3105,10 @@ applications.get('/:id', async (c) => {
             //   commission_rate != null           → 手数料（％）
             //   budget_amount > 0 (rate は null)   → 手数料（円）
             //   両方0/null                        → 手数料: なし
+            //   fee_type = 'regulation'            → 手数料: 規定の通り
+            if (app.fee_type === 'regulation') {
+              return `<div><span class="text-gray-400">手数料</span><p class="font-medium mt-0.5">規定の通り<span class="text-xs text-gray-500">（定期点検）</span></p></div>`
+            }
             if (app.commission_rate != null) {
               return `<div><span class="text-gray-400">手数料（％）</span><p class="font-medium mt-0.5">${app.commission_rate}%</p></div>`
             }
@@ -3441,6 +3467,9 @@ applications.get('/:id/review/:stepId', async (c) => {
           <div><span class="text-gray-400">支払先</span><p class="font-medium">${paymentLabel(app.payment_target, app.td_type)}</p></div>
           ${app.account_item ? `<div><span class="text-gray-400">勘定科目</span><p class="font-medium">${app.account_item}</p></div>` : ''}
           ${(() => {
+            if (app.fee_type === 'regulation') {
+              return `<div><span class="text-gray-400">手数料</span><p class="font-medium">規定の通り<span class="text-xs text-gray-500">（定期点検）</span></p></div>`
+            }
             if (app.commission_rate != null) {
               return `<div><span class="text-gray-400">手数料（％）</span><p class="font-medium">${app.commission_rate}%</p></div>`
             }
@@ -4565,7 +4594,7 @@ applications.post('/:id/resubmit', async (c) => {
   const resubRawCommission = body.commission_rate !== undefined && body.commission_rate !== '' ? parseFloat(body.commission_rate) : null
   let editedBudgetAmount: any
   let editedCommissionRate: any
-  if (editedPaymentTarget !== 'td' && resubFeeType === 'none') {
+  if (editedPaymentTarget !== 'td' && (resubFeeType === 'none' || resubFeeType === 'regulation')) {
     editedBudgetAmount = 0; editedCommissionRate = null
   } else if (editedPaymentTarget !== 'td' && resubFeeType === 'amount') {
     if (body.budget_amount === undefined || body.budget_amount === '') return c.redirect(`/applications/new?resubmit_id=${id}&error=fee_amount_required`)
@@ -4583,6 +4612,8 @@ applications.post('/:id/resubmit', async (c) => {
       : orig.commission_rate
   }
   const editedRemarks = body.remarks !== undefined ? body.remarks : orig.remarks
+  const editedFeeType = editedPaymentTarget === 'td' ? null
+    : (['amount', 'rate', 'none', 'regulation'].includes(resubFeeType) ? resubFeeType : (orig.fee_type || null))
 
   // 手数料バリデーション（管理組合の場合、円/％/なし の3択いずれか）
   //   再申請の場合、元申請の値が正しく引き継がれていれば
@@ -4618,8 +4649,8 @@ applications.post('/:id/resubmit', async (c) => {
       application_number, title, mansion_id, applicant_id, circulation_start_date,
       payment_target, account_item, td_type, kumiai_amount, gyosha_amount, budget_amount,
       commission_rate, remarks, status, current_step, resubmit_count, original_application_id,
-      returned_reason, reapply_reason, returned_from_step, returned_by_id, is_test
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'circulating', 1, ?, ?, ?, ?, ?, ?, ?)
+      returned_reason, reapply_reason, returned_from_step, returned_by_id, is_test, fee_type
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'circulating', 1, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     newNumber, editedTitle, editedMansionId, orig.applicant_id, editedStartDate,
     editedPaymentTarget, editedAccountItem, editedTdType, editedKumiaiAmount, editedGyoshaAmount, editedBudgetAmount,
@@ -4628,7 +4659,8 @@ applications.post('/:id/resubmit', async (c) => {
     reapplyReason,
     isReturned ? orig.returned_from_step : null,
     isReturned ? orig.returned_by_id : null,
-    orig.is_test || 0
+    orig.is_test || 0,
+    editedFeeType
   ).run()
 
   const newId = result.meta.last_row_id as number
