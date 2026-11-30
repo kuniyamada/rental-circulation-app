@@ -29,6 +29,12 @@ function previewBtn(url: string, name: string, label = '👁 確認', cls = 'inl
 //   差し戻し・否決・保留は、どの段階のだれで止まったかを表示
 // ============================================================
 const STEP_SHORT: Record<number, string> = { 1: '上長', 2: '業務管理課', 3: '最終' }
+// 見ている人（:uid）の確認が済み、次の人の番になっている回覧中の申請なら 1
+//   自分が承認した段階があり、今その人の確認待ちになっていない（同じ人が後の段階にもいる場合を除く）
+const MY_DONE_SQL = `(CASE WHEN a.status IN ('circulating', 'on_hold')
+    AND EXISTS (SELECT 1 FROM circulation_steps md WHERE md.application_id = a.id AND md.reviewer_id = :uid AND md.status = 'approved')
+    AND NOT EXISTS (SELECT 1 FROM circulation_steps mp WHERE mp.application_id = a.id AND mp.reviewer_id = :uid AND mp.status IN ('pending', 'on_hold') AND mp.step_number = a.current_step)
+  THEN 1 ELSE 0 END)`
 // 今だれの番か・済んだ段階の色分け（本橋さん要望）：フロント=オレンジ／上長=青／業務管理課=緑／会計（最終）=ピンク
 const WAIT_COLOR: Record<number, string> = {
   1: 'bg-[#EEF4FA] border-[#AECBE5] text-[#234166]',
@@ -247,7 +253,8 @@ applications.get('/', async (c) => {
     ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[ch] as string))
 
   let sql = `SELECT a.*, m.name as mansion_name, m.mansion_number as mansion_number, u.name as applicant_name,
-      (SELECT COUNT(*) FROM applications a2 WHERE a2.original_application_id = a.id) as successor_count
+      (SELECT COUNT(*) FROM applications a2 WHERE a2.original_application_id = a.id) as successor_count,
+      ${MY_DONE_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} as my_done
     FROM applications a
     LEFT JOIN mansions m ON a.mansion_id = m.id
     LEFT JOIN users u ON a.applicant_id = u.id
@@ -279,9 +286,10 @@ applications.get('/', async (c) => {
     params.push(acct)
   }
   // 並び順：まだ終わっていない申請（回覧中・保留・差し戻し等）を上、完了・取り下げ・再申請済（差し戻し/否決/取消のあと出し直し済み）は下。それぞれ新しい順
+  //   さらに、見ている人の確認が済んで次の人の番になった申請（まだ回覧中）は、その間のグループに置く
   sql += ` ORDER BY CASE WHEN a.status IN ('completed', 'withdrawn')
       OR (a.status IN ('returned', 'rejected') AND EXISTS (SELECT 1 FROM applications a3 WHERE a3.original_application_id = a.id))
-    THEN 1 ELSE 0 END, a.created_at DESC LIMIT 100`
+    THEN 2 WHEN ${MY_DONE_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} = 1 THEN 1 ELSE 0 END, a.created_at DESC LIMIT 100`
 
   const apps = await db.prepare(sql).bind(...params).all()
 
@@ -456,8 +464,13 @@ applications.get('/', async (c) => {
               (apps.results as any[]).map((app, idx, arr) => {
                 const isDone = (x: any) => x.status === 'completed' || x.status === 'withdrawn'
                   || ((x.status === 'returned' || x.status === 'rejected') && (x.successor_count || 0) > 0)
-                const divider = isDone(app) && (idx === 0 || !isDone(arr[idx - 1])) && idx > 0
-                  ? `<tr class="bg-gray-100"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-500">▼ ここから下は完了・取り下げ・再申請済の申請</td></tr>`
+                // 0=これから見る申請 / 1=自分の確認は済んだ申請（まだ回覧中） / 2=完了・取り下げ・再申請済
+                const group = (x: any) => isDone(x) ? 2 : (Number(x.my_done) === 1 ? 1 : 0)
+                const g = group(app)
+                const divider = g > 0 && (idx === 0 || group(arr[idx - 1]) !== g)
+                  ? (g === 1
+                    ? `<tr class="bg-blue-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-[#2E5580]">▼ ここから下は自分の確認は済んだ申請（まだ回覧中）</td></tr>`
+                    : `<tr class="bg-gray-100"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-500">▼ ここから下は完了・取り下げ・再申請済の申請</td></tr>`)
                   : ''
                 const motoukeAbadge = (app.payment_target === 'td' && app.td_type === 'motouke') ? '<span class="ml-1 bg-amber-100 text-amber-700 text-xs px-1.5 rounded" title="元請セット申請A">🔗A</span>' : ''
                 const motoukeBbadge = app.original_application_id ? '<span class="ml-1 bg-emerald-100 text-emerald-700 text-xs px-1.5 rounded" title="元請セット申請B（後続）">🔗B</span>' : ''
