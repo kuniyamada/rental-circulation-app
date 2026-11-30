@@ -504,6 +504,13 @@ applications.get('/', async (c) => {
           </tbody>
         </table>
       </div>
+      <style>
+        /* 申請一覧：カーソルを乗せた行をはっきり目立たせる（うすい青＋左端に青い線） */
+        tr.app-row > td { transition: background-color .08s; }
+        tr.app-row:hover > td, tr.app-row:focus > td { background-color: #DBEAFE !important; }
+        tr.app-row:hover > td:first-child, tr.app-row:focus > td:first-child { box-shadow: inset 4px 0 0 #2563EB; }
+        tr.app-row:focus { outline: none; }
+      </style>
       <script>
         // 申請一覧：行のどこを押しても詳細を開く（行の中のボタン・リンクはそれぞれの働きを優先）
         (function() {
