@@ -3656,6 +3656,11 @@ applications.get('/:id/review/:stepId', async (c) => {
         <h3 class="font-semibold text-gray-800 mb-4">承認アクション</h3>
         <form method="POST" action="/applications/${id}/review/${stepId}" id="reviewForm">
           <input type="hidden" name="action" id="actionInput">
+          <input type="hidden" name="return_to" id="returnToInput">
+          <script>
+            // 来た画面（申請一覧・ダッシュボード）を覚えておき、承認などのあとにそこへ戻る
+            try { document.getElementById('returnToInput').value = sessionStorage.getItem('reviewReturnTo') || '' } catch (e) {}
+          </script>
           <input type="hidden" name="comment" id="commentHidden">
           ${!nextRouteStep ? `
           <!-- 最終承認者だけ: 承認メモ（任意） -->
@@ -4374,8 +4379,8 @@ applications.post('/:id/review/:stepId', async (c) => {
   if (!step || step.reviewer_id !== user.uid) return c.redirect(`/applications/${id}`)
 
   const app = await db.prepare(`
-    SELECT a.*, u.email as applicant_email, u.name as applicant_name
-    FROM applications a JOIN users u ON a.applicant_id = u.id WHERE a.id = ?
+    SELECT a.*, u.email as applicant_email, u.name as applicant_name, m.name as mansion_name
+    FROM applications a JOIN users u ON a.applicant_id = u.id LEFT JOIN mansions m ON m.id = a.mansion_id WHERE a.id = ?
   `).bind(id).first() as any
   if (!app) return c.redirect(`/applications/${id}`)
   if (step.status === 'recalled' || (app.recalled_at && app.status === 'returned')) {
@@ -4535,8 +4540,29 @@ applications.post('/:id/review/:stepId', async (c) => {
     })
   }
 
+  // 承認・否決・保留・差し戻しのあとは、来た画面（申請一覧／ダッシュボード）に戻る
+  //   来た画面がわからないとき（メールのリンクから直接開いた等）は申請一覧へ
+  if (['approve', 'reject', 'hold', 'return'].includes(String(action))) {
+    const doneMsg: Record<string, string> = { approve: '承認しました', reject: '否決しました', hold: '保留にしました', return: '差し戻しました' }
+    const back = safeReturnTo(body.return_to)
+    const u = new URL(back, 'http://x')
+    u.searchParams.set('done', doneMsg[String(action)])
+    u.searchParams.set('done_app', `${app.mansion_name || app.title || ''}（${app.application_number}）`)
+    return c.redirect(u.pathname + u.search)
+  }
   return c.redirect(`/applications/${id}`)
 })
+
+// 戻り先として使ってよいのは、このシステムの申請一覧とダッシュボードだけ
+function safeReturnTo(v: any): string {
+  const raw = String(v || '').trim()
+  if (!raw.startsWith('/') || raw.startsWith('//')) return '/applications'
+  let u: URL
+  try { u = new URL(raw, 'http://x') } catch { return '/applications' }
+  if (u.pathname !== '/' && u.pathname !== '/applications') return '/applications'
+  u.searchParams.delete('done'); u.searchParams.delete('done_app')
+  return u.pathname + u.search
+}
 
 // 保留回答
 applications.post('/:id/answer/:stepId', async (c) => {

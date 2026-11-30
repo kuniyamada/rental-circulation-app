@@ -8,7 +8,7 @@ import auth from './routes/auth'
 import applications from './routes/applications'
 import admin from './routes/admin'
 import inbox from './routes/inbox'
-import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn } from './routes/layout'
+import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn, reviewReturnScript } from './routes/layout'
 import { findBudget, openBudgetFile, BudgetError } from './lib/budget'
 
 type Bindings = {
@@ -624,6 +624,7 @@ app.get('/', async (c) => {
       if (e.target === this) closeSavedFilePreviewModal()
     })
   </script>
+${reviewReturnScript()}
 </body>
 </html>`
 

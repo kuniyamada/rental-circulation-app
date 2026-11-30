@@ -245,6 +245,51 @@ export function sidebarNav(user: any, title: string): string {
 `
 }
 
+// 承認などのあとに「来た画面（申請一覧・ダッシュボード）」へ戻るための記録と、戻ったときのお知らせ
+//   共通レイアウトとダッシュボード（index.tsx で独自に組み立て）の両方で使う
+export function reviewReturnScriptBody(): string {
+  return `
+    // 承認などのあとに戻る画面を覚える：申請一覧・ダッシュボードを開いたら記録、
+    // 詳細・承認画面はそのまま、それ以外の画面に行ったら消す
+    (function() {
+      try {
+        const p = location.pathname
+        if (p === '/' || p === '/applications') {
+          const q = new URLSearchParams(location.search); q.delete('done'); q.delete('done_app')
+          const qs = q.toString()
+          sessionStorage.setItem('reviewReturnTo', p + (qs ? '?' + qs : ''))
+        } else {
+          // 申請の詳細（/applications/数字）と承認画面（/applications/数字/review/数字）では消さない
+          const seg = p.split('/')
+          const isNum = function(v) { return !!v && String(Number(v)) === v }
+          const keep = seg[1] === 'applications' && isNum(seg[2]) &&
+            (seg.length === 3 || (seg.length === 5 && seg[3] === 'review' && isNum(seg[4])))
+          if (!keep) sessionStorage.removeItem('reviewReturnTo')
+        }
+      } catch (e) {}
+    })();
+    // 承認・差し戻しなどのあとに戻ってきたとき、上に短くお知らせを出す
+    (function() {
+      const q = new URLSearchParams(location.search)
+      const done = q.get('done')
+      if (!done) return
+      const box = document.createElement('div')
+      box.id = 'done-toast'
+      box.className = 'fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-emerald-600 text-white text-sm font-semibold px-5 py-3 rounded-lg shadow-lg max-w-[90vw]'
+      box.textContent = '✅ ' + (q.get('done_app') ? q.get('done_app') + ' を' : '') + done
+      document.addEventListener('DOMContentLoaded', function() { document.body.appendChild(box) })
+      if (document.body) document.body.appendChild(box)
+      setTimeout(function() { box.style.transition = 'opacity .5s'; box.style.opacity = '0'; setTimeout(function() { box.remove() }, 600) }, 4000)
+      q.delete('done'); q.delete('done_app')
+      const qs = q.toString()
+      history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash)
+    })();
+`
+}
+export function reviewReturnScript(): string {
+  return `<script>${reviewReturnScriptBody()}</script>`
+}
+
 export function layout(title: string, content: string, user: any): string {
   const roleLabel: Record<string, string> = {
     front: '担当者',
@@ -393,6 +438,7 @@ export function layout(title: string, content: string, user: any): string {
   </div>
 
   <script>
+    ${reviewReturnScriptBody()}
     function toggleSidebar() {
       const sidebar = document.getElementById('sidebar')
       const overlay = document.getElementById('overlay')
