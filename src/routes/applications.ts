@@ -31,6 +31,10 @@ function previewBtn(url: string, name: string, label = '👁 確認', cls = 'inl
 const STEP_SHORT: Record<number, string> = { 1: '上長', 2: '業務管理課', 3: '最終' }
 // 見ている人（:uid）の確認が済み、次の人の番になっている回覧中の申請なら 1
 //   自分が承認した段階があり、今その人の確認待ちになっていない（同じ人が後の段階にもいる場合を除く）
+// 見ている人（:uid）の番になっている回覧中の申請なら 1（今の段階の確認者が自分で、まだ確認していない）
+const MY_TURN_SQL = `(CASE WHEN a.status = 'circulating'
+    AND EXISTS (SELECT 1 FROM circulation_steps mt WHERE mt.application_id = a.id AND mt.reviewer_id = :uid AND mt.status = 'pending' AND mt.step_number = a.current_step)
+  THEN 1 ELSE 0 END)`
 const MY_DONE_SQL = `(CASE WHEN a.status IN ('circulating', 'on_hold')
     AND EXISTS (SELECT 1 FROM circulation_steps md WHERE md.application_id = a.id AND md.reviewer_id = :uid AND md.status = 'approved')
     AND NOT EXISTS (SELECT 1 FROM circulation_steps mp WHERE mp.application_id = a.id AND mp.reviewer_id = :uid AND mp.status IN ('pending', 'on_hold') AND mp.step_number = a.current_step)
@@ -254,7 +258,8 @@ applications.get('/', async (c) => {
 
   let sql = `SELECT a.*, m.name as mansion_name, m.mansion_number as mansion_number, u.name as applicant_name,
       (SELECT COUNT(*) FROM applications a2 WHERE a2.original_application_id = a.id) as successor_count,
-      ${MY_DONE_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} as my_done
+      ${MY_DONE_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} as my_done,
+      ${MY_TURN_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} as my_turn
     FROM applications a
     LEFT JOIN mansions m ON a.mansion_id = m.id
     LEFT JOIN users u ON a.applicant_id = u.id
@@ -289,7 +294,8 @@ applications.get('/', async (c) => {
   //   さらに、見ている人の確認が済んで次の人の番になった申請（まだ回覧中）は、その間のグループに置く
   sql += ` ORDER BY CASE WHEN a.status IN ('completed', 'withdrawn')
       OR (a.status IN ('returned', 'rejected') AND EXISTS (SELECT 1 FROM applications a3 WHERE a3.original_application_id = a.id))
-    THEN 2 WHEN ${MY_DONE_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} = 1 THEN 1 ELSE 0 END, a.created_at DESC LIMIT 100`
+    THEN 3 WHEN ${MY_DONE_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} = 1 THEN 2
+    WHEN ${MY_TURN_SQL.replace(/:uid/g, String(Number(user.uid) || 0))} = 1 THEN 0 ELSE 1 END, a.created_at DESC LIMIT 100`
 
   const apps = await db.prepare(sql).bind(...params).all()
 
@@ -464,14 +470,16 @@ applications.get('/', async (c) => {
               (apps.results as any[]).map((app, idx, arr) => {
                 const isDone = (x: any) => x.status === 'completed' || x.status === 'withdrawn'
                   || ((x.status === 'returned' || x.status === 'rejected') && (x.successor_count || 0) > 0)
-                // 0=これから見る申請 / 1=自分の確認は済んだ申請（まだ回覧中） / 2=完了・取り下げ・再申請済
-                const group = (x: any) => isDone(x) ? 2 : (Number(x.my_done) === 1 ? 1 : 0)
+                // 0=自分の確認待ち / 1=ほかの人の確認待ち・フロント対応待ち / 2=自分の確認は済んだ申請（まだ回覧中） / 3=完了・取り下げ・再申請済
+                const group = (x: any) => isDone(x) ? 3 : (Number(x.my_done) === 1 ? 2 : (Number(x.my_turn) === 1 ? 0 : 1))
                 const g = group(app)
-                const divider = g > 0 && (idx === 0 || group(arr[idx - 1]) !== g)
-                  ? (g === 1
-                    ? `<tr class="bg-blue-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-[#2E5580]">▼ ここから下は自分の確認は済んだ申請（まだ回覧中）</td></tr>`
-                    : `<tr class="bg-gray-100"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-500">▼ ここから下は完了・取り下げ・再申請済の申請</td></tr>`)
-                  : ''
+                const changed = idx === 0 || group(arr[idx - 1]) !== g
+                const divider = !changed ? ''
+                  : g === 0 ? `<tr class="bg-emerald-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-emerald-800">▼ 自分の確認待ちの申請</td></tr>`
+                  : idx === 0 ? ''
+                  : g === 1 ? `<tr class="bg-gray-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-600">▼ ここから下はほかの人の確認待ち・フロント対応待ちの申請</td></tr>`
+                  : g === 2 ? `<tr class="bg-blue-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-[#2E5580]">▼ ここから下は自分の確認は済んだ申請（まだ回覧中）</td></tr>`
+                  : `<tr class="bg-gray-100"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-500">▼ ここから下は完了・取り下げ・再申請済の申請</td></tr>`
                 const motoukeAbadge = (app.payment_target === 'td' && app.td_type === 'motouke') ? '<span class="ml-1 bg-amber-100 text-amber-700 text-xs px-1.5 rounded" title="元請セット申請A">🔗A</span>' : ''
                 const motoukeBbadge = app.original_application_id ? '<span class="ml-1 bg-emerald-100 text-emerald-700 text-xs px-1.5 rounded" title="元請セット申請B（後続）">🔗B</span>' : ''
                 const resubmitBadge = app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出</span>` : ''
