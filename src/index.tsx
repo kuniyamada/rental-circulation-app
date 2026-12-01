@@ -106,6 +106,83 @@ app.use('*', async (c, next) => {
 // 認証ルート（/login, /logout, /change-password）
 app.route('/', auth)
 
+// ===== ダッシュボードの欄（見出しを押すとたためる・1件1行の表） =====
+function dashEsc(v: any): string {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as any)[ch])
+}
+function no3(n: any): string { return n != null && n !== '' ? String(n).padStart(3, '0') : '—' }
+const DASH_STEP: Record<number, string> = { 1: '上長', 2: '業務管理課', 3: '最終' }
+const DASH_STEP_COLOR: Record<number, string> = {
+  1: 'bg-[#EEF4FA] border-[#AECBE5] text-[#234166]',
+  2: 'bg-emerald-50 border-emerald-300 text-emerald-800',
+  3: 'bg-pink-50 border-pink-300 text-pink-800',
+}
+function dashStep(n: any): string {
+  const k = Number(n)
+  return `<span class="inline-block text-xs font-bold px-1.5 py-0.5 rounded border ${DASH_STEP_COLOR[k] || DASH_STEP_COLOR[1]}">${DASH_STEP[k] || ('段階' + k)}</span>`
+}
+function dashSection(key: string, boxCls: string, headHtml: string, bodyHtml: string): string {
+  return `
+          <details class="dash-section ${boxCls} rounded-xl" data-dash-key="${key}" open>
+            <summary class="dash-summary flex items-center gap-2 px-4 py-3 cursor-pointer select-none">
+              <span class="dash-caret text-gray-500 text-xs">▼</span>
+              ${headHtml}
+              <span class="dash-hint ml-auto text-[11px] text-gray-400">押すとたたみます</span>
+            </summary>
+            <div class="px-4 pb-4">${bodyHtml}</div>
+          </details>`
+}
+function dashTable(heads: string[], rowsHtml: string): string {
+  return `<div class="bg-white rounded-lg border border-gray-100 overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="bg-gray-50 text-[11px] text-gray-500"><tr>${heads.map(h => `<th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">${h}</th>`).join('')}</tr></thead>
+      <tbody class="divide-y divide-gray-100">${rowsHtml}</tbody>
+    </table>
+  </div>`
+}
+function dashRow(href: string, cells: string[]): string {
+  return `<tr class="dash-row cursor-pointer" data-href="${href}" title="クリックで開く（Ctrlキーを押しながらで別のタブ）">${cells.join('')}</tr>`
+}
+const DASH_SCRIPT = `
+  <style>
+    .dash-section > summary { list-style: none; }
+    .dash-section > summary::-webkit-details-marker { display: none; }
+    .dash-section:not([open]) .dash-caret { transform: rotate(-90deg); }
+    .dash-caret { display: inline-block; transition: transform .15s; }
+    .dash-section:not([open]) .dash-hint::after { content: '（押すと開きます）'; }
+    .dash-section:not([open]) .dash-hint { font-size: 0; }
+    .dash-section:not([open]) .dash-hint::after { font-size: 11px; }
+    tr.dash-row:hover > td { background-color: #DBEAFE; }
+  </style>
+  <script>
+    (function() {
+      // たたんだ欄をパソコンごとに覚える
+      document.querySelectorAll('details.dash-section').forEach(function(d) {
+        const key = 'dashClosed:' + d.dataset.dashKey
+        try { if (localStorage.getItem(key) === '1') d.open = false } catch (e) {}
+        d.addEventListener('toggle', function() {
+          try { if (d.open) localStorage.removeItem(key); else localStorage.setItem(key, '1') } catch (e) {}
+        })
+      })
+      // 見出しの中のリンク（管理画面へ など）を押したときは、たたまない
+      document.querySelectorAll('.dash-summary a').forEach(function(a) {
+        a.addEventListener('click', function(e) { e.stopPropagation() })
+      })
+      // 行のどこを押しても開く（行の中のボタン・リンク・フォームはそれぞれの働きを優先）
+      document.addEventListener('click', function(e) {
+        const row = e.target.closest && e.target.closest('tr.dash-row')
+        if (!row) return
+        if (e.target.closest('a, button, form, input, select, textarea, label')) return
+        const sel = window.getSelection && window.getSelection()
+        if (sel && String(sel).length > 0) return
+        const href = row.getAttribute('data-href')
+        if (!href) return
+        if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(href, '_blank')
+        else location.href = href
+      })
+    })();
+  </script>`
+
 // ===== トップページ（ダッシュボード） =====
 app.get('/', async (c) => {
   const cookie = c.req.header('Cookie')
@@ -132,16 +209,17 @@ app.get('/', async (c) => {
   `).bind(user.uid).all()
 
   const pendingReviews = await db.prepare(`
-    SELECT a.*, m.name as mansion_name, cs.step_number, cs.id as step_id
+    SELECT a.*, m.name as mansion_name, m.mansion_number as mansion_number, ua.name as applicant_name, cs.step_number, cs.id as step_id
     FROM circulation_steps cs JOIN applications a ON cs.application_id = a.id
     LEFT JOIN mansions m ON a.mansion_id = m.id
+    LEFT JOIN users ua ON ua.id = a.applicant_id
     WHERE cs.reviewer_id = ? AND cs.status = 'pending' AND a.status = 'circulating'
       AND a.current_step = cs.step_number
     ORDER BY a.created_at ASC
   `).bind(user.uid).all()
 
   const holdApps = await db.prepare(`
-    SELECT a.*, m.name as mansion_name, cs.action_comment as question, cs.id as step_id
+    SELECT a.*, m.name as mansion_name, m.mansion_number as mansion_number, cs.action_comment as question, cs.id as step_id
     FROM circulation_steps cs JOIN applications a ON cs.application_id = a.id
     LEFT JOIN mansions m ON a.mansion_id = m.id
     WHERE a.applicant_id = ? AND cs.status = 'on_hold'
@@ -151,7 +229,7 @@ app.get('/', async (c) => {
   // 差し戻し案件（自分が申請者で status = 'returned' かつ 後続の再申請がまだ作成されていないもの）
   // NOT EXISTS で「この申請を original_application_id として持つ後続申請」の有無を判定
   const returnedApps = await db.prepare(`
-    SELECT a.*, m.name as mansion_name
+    SELECT a.*, m.name as mansion_name, m.mansion_number as mansion_number
     FROM applications a LEFT JOIN mansions m ON a.mansion_id = m.id
     WHERE a.applicant_id = ? AND a.status = 'returned'
       AND NOT EXISTS (
@@ -165,7 +243,7 @@ app.get('/', async (c) => {
   //   申請者自身がまだ「承認・回覧開始」していないもの
   //   → 申請者が今すぐアクション可能な最重要TODO
   const motoukeBWaiting = await db.prepare(`
-    SELECT a.*, m.name as mansion_name
+    SELECT a.*, m.name as mansion_name, m.mansion_number as mansion_number
     FROM applications a LEFT JOIN mansions m ON a.mansion_id = m.id
     WHERE a.applicant_id = ?
       AND a.payment_target = 'td'
@@ -318,42 +396,31 @@ app.get('/', async (c) => {
         ${pwChanged ? `<div class="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg text-sm mb-6">✅ パスワードを変更しました。</div>` : ''}
         <div class="space-y-8">
           <!-- 自分の承認待ち（いちばん上） -->
-          ${pendingReviews.results.length > 0 ? `
-          <div class="bg-white rounded-xl shadow-sm border border-gray-100">
-            <div class="px-6 py-4 border-b border-gray-100 flex items-center gap-2">
-              <span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
-              <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
-              <span class="ml-auto bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>
-            </div>
-            <div class="divide-y divide-gray-50">
-              ${(pendingReviews.results as any[]).map(app => `
-                <div class="px-6 py-4 hover:bg-gray-50 transition">
-                  <div class="flex items-center justify-between">
-                    <div>
-                      <div class="flex items-center gap-2 mb-1">
-                        <span class="text-xs text-gray-400">${app.application_number}</span>
-                        ${app.resubmit_count > 0 ? `<span class="bg-purple-100 text-purple-600 text-xs px-2 py-0.5 rounded-full">再提出 ${app.resubmit_count}回</span>` : ''}
-                      </div>
-                      <p class="font-semibold text-gray-800">${app.mansion_name || app.title}</p>
-                      <p class="text-sm text-gray-500 mt-0.5">ステップ ${app.step_number}</p>
-                    </div>
-                    <a href="/applications/${app.id}/review/${app.step_id}" class="bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition">確認する</a>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-          ` : ''}
+          ${pendingReviews.results.length > 0 ? dashSection('reviews', 'bg-white border border-gray-100 shadow-sm',
+            `<span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
+             <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
+             <span class="bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>`,
+            dashTable(['物件番号', 'マンション名', '申請者', '段階', '申請日', ''],
+              (pendingReviews.results as any[]).map((app: any) => dashRow(`/applications/${app.id}/review/${app.step_id}`, [
+                `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
+                `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}${app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出${app.resubmit_count}回</span>` : ''}</td>`,
+                `<td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${dashEsc(app.applicant_name || '-')}</td>`,
+                `<td class="px-3 py-1.5 whitespace-nowrap">${dashStep(app.step_number)}</td>`,
+                `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.created_at, 10)}</td>`,
+                `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/review/${app.step_id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">確認する</a></td>`,
+              ])).join(''))) : ''}
 
           <!-- フロント向け：対応待ち請求書 -->
           ${(myPendingInbox.results as any[]).length > 0 ? `
-          <div class="bg-orange-50 border border-orange-200 rounded-xl p-4">
-            <div class="flex items-center gap-2 mb-3">
+          <details class="dash-section bg-orange-50 border border-orange-200 rounded-xl" data-dash-key="frontInbox" open>
+            <summary class="dash-summary flex items-center gap-2 px-4 py-3 cursor-pointer select-none">
+              <span class="dash-caret text-orange-700 text-xs">▼</span>
               <span class="w-3 h-3 bg-orange-500 rounded-full animate-pulse"></span>
               <h2 class="font-bold text-orange-800">📥 対応が必要な請求書があります</h2>
-              <span class="ml-auto bg-orange-500 text-white text-xs font-bold px-2 py-1 rounded-full">${(myPendingInbox.results as any[]).length}件</span>
-            </div>
-            <div class="space-y-2">
+              <span class="bg-orange-500 text-white text-xs font-bold px-2 py-1 rounded-full">${(myPendingInbox.results as any[]).length}件</span>
+              <span class="dash-hint ml-auto text-[11px] text-gray-400">押すとたたみます</span>
+            </summary>
+            <div class="space-y-2 px-4 pb-4">
               ${(myPendingInbox.results as any[]).map((item: any) => `
                 <div class="bg-white rounded-lg px-4 py-3 flex items-center justify-between shadow-sm">
                   <div>
@@ -368,20 +435,22 @@ app.get('/', async (c) => {
                 </div>
               `).join('')}
             </div>
-          </div>
+          </details>
           ` : ''}
 
           <!-- 業務管理課向け：未申請受付一覧 -->
           ${(pendingInbox.results as any[]).length > 0 ? `
-          <div class="bg-yellow-50 border border-yellow-200 rounded-xl p-4">
-            <div class="flex items-center gap-2 mb-2">
+          <details class="dash-section bg-yellow-50 border border-yellow-200 rounded-xl" data-dash-key="opsInbox" open>
+            <summary class="dash-summary flex items-center gap-2 px-4 py-3 cursor-pointer select-none">
+              <span class="dash-caret text-yellow-700 text-xs">▼</span>
               <span class="w-3 h-3 bg-yellow-500 rounded-full animate-pulse"></span>
               <h2 class="font-bold text-yellow-800">⚠️ 未申請の受付案件</h2>
               <span class="bg-yellow-500 text-white text-xs font-bold px-2 py-0.5 rounded-full">${(pendingInbox.results as any[]).length}件</span>
+              <span class="dash-hint text-[11px] text-gray-400">押すとたたみます</span>
               <a href="/inbox?status=pending" class="ml-auto text-xs px-3 py-1 bg-white text-gray-600 hover:bg-gray-50 border border-gray-200 rounded-lg transition">管理画面へ →</a>
-            </div>
+            </summary>
             <!-- 1件1行（件数が多くても一覧で見渡せるように） -->
-            <div class="bg-white rounded-lg shadow-sm overflow-hidden">
+            <div class="bg-white rounded-lg shadow-sm overflow-hidden mx-4 mb-4">
               <table class="w-full text-sm">
                 <thead class="bg-yellow-100/60 text-[11px] text-yellow-900">
                   <tr>
@@ -408,89 +477,49 @@ app.get('/', async (c) => {
                 </tbody>
               </table>
             </div>
-          </div>
+          </details>
           ` : ''}
 
-          ${holdApps.results.length > 0 ? `
-          <div class="bg-white rounded-xl shadow-sm border border-gray-100">
-            <div class="px-6 py-4 border-b border-gray-100 flex items-center gap-2">
-              <span class="w-3 h-3 bg-yellow-400 rounded-full"></span>
-              <h2 class="text-lg font-semibold text-gray-800">保留中（回答が必要）</h2>
-            </div>
-            <div class="divide-y divide-gray-50">
-              ${(holdApps.results as any[]).map(app => `
-                <div class="px-6 py-4 hover:bg-gray-50 transition">
-                  <div class="flex items-center justify-between">
-                    <div>
-                      <p class="font-semibold text-gray-800">${app.mansion_name || app.title}</p>
-                      <p class="text-sm text-yellow-600 mt-1">❓ ${app.question}</p>
-                    </div>
-                    <a href="/applications/${app.id}" class="bg-yellow-500 hover:bg-yellow-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition">回答する</a>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-          ` : ''}
+          ${holdApps.results.length > 0 ? dashSection('hold', 'bg-white border border-gray-100 shadow-sm',
+            `<span class="w-3 h-3 bg-yellow-400 rounded-full"></span>
+             <h2 class="text-lg font-semibold text-gray-800">保留中（回答が必要）</h2>
+             <span class="bg-yellow-100 text-yellow-700 text-xs font-semibold px-2 py-1 rounded-full">${holdApps.results.length}件</span>`,
+            dashTable(['物件番号', 'マンション名', '質問', ''],
+              (holdApps.results as any[]).map((app: any) => dashRow(`/applications/${app.id}`, [
+                `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
+                `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}</td>`,
+                `<td class="px-3 py-1.5 text-yellow-700 text-xs max-w-[28rem] truncate" title="${dashEsc(app.question || '')}">❓ ${dashEsc(app.question || '-')}</td>`,
+                `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}" class="inline-block bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">回答する</a></td>`,
+              ])).join(''))) : ''}
 
           <!-- 差し戻し案件（再申請が必要） -->
-          ${(returnedApps.results as any[]).length > 0 ? `
-          <div class="bg-orange-50 border border-orange-300 rounded-xl">
-            <div class="px-6 py-4 border-b border-orange-200 flex items-center gap-2">
-              <span class="w-3 h-3 bg-orange-500 rounded-full animate-pulse"></span>
-              <h2 class="text-lg font-semibold text-orange-800">↩ 差し戻し – 再申請が必要です</h2>
-              <span class="ml-auto bg-orange-500 text-white text-xs font-semibold px-2 py-1 rounded-full">${(returnedApps.results as any[]).length}件</span>
-            </div>
-            <div class="divide-y divide-orange-100">
-              ${(returnedApps.results as any[]).map((app: any) => `
-                <div class="px-6 py-4 hover:bg-orange-100 transition">
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="flex-1 min-w-0">
-                      <p class="font-semibold text-gray-800 truncate">${app.mansion_name || app.title}</p>
-                      <p class="text-xs text-orange-700 mt-1 line-clamp-2">↩ 差し戻し理由：${app.returned_reason || '-'}</p>
-                      <p class="text-xs text-gray-400 mt-0.5">${jst(app.updated_at)}</p>
-                    </div>
-                    <a href="/applications/${app.id}" class="bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition shrink-0">再申請する</a>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-          ` : ''}
+          ${(returnedApps.results as any[]).length > 0 ? dashSection('returned', 'bg-orange-50 border border-orange-300',
+            `<span class="w-3 h-3 bg-orange-500 rounded-full animate-pulse"></span>
+             <h2 class="text-lg font-semibold text-orange-800">↩ 差し戻し – 再申請が必要です</h2>
+             <span class="bg-orange-500 text-white text-xs font-semibold px-2 py-1 rounded-full">${(returnedApps.results as any[]).length}件</span>`,
+            dashTable(['物件番号', 'マンション名', '差し戻し理由', '日時', ''],
+              (returnedApps.results as any[]).map((app: any) => dashRow(`/applications/${app.id}`, [
+                `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
+                `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}</td>`,
+                `<td class="px-3 py-1.5 text-orange-700 text-xs max-w-[28rem] truncate" title="${dashEsc(app.returned_reason || '')}">↩ ${dashEsc(app.returned_reason || '-')}</td>`,
+                `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.updated_at)}</td>`,
+                `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">再申請する</a></td>`,
+              ])).join(''))) : ''}
 
           <!-- 管理組合宛 回覧開始待ち（元請セット申請A 完了 → 管理組合宛請求書PDFあり → 申請B未作成） -->
-          ${(motoukeBWaiting.results as any[]).length > 0 ? `
-          <div class="bg-amber-50 border border-amber-300 rounded-xl">
-            <div class="px-6 py-4 border-b border-amber-200 flex items-center gap-2">
-              <span class="w-3 h-3 bg-amber-500 rounded-full animate-pulse"></span>
-              <h2 class="text-lg font-semibold text-amber-900">📬 管理組合宛の請求書 – 承認・回覧開始のお願い</h2>
-              <span class="ml-auto bg-amber-500 text-white text-xs font-semibold px-2 py-1 rounded-full">${(motoukeBWaiting.results as any[]).length}件</span>
-            </div>
-            <div class="px-6 py-3 bg-amber-100/50 text-xs text-amber-900">
-              業務管理課が<strong>管理組合宛の請求書</strong>を作成・添付しました。<br>
-              内容をご確認いただき、下のボタンから<strong>承認・回覧開始</strong>を実施してください。
-            </div>
-            <div class="divide-y divide-amber-100">
-              ${(motoukeBWaiting.results as any[]).map((app: any) => `
-                <div class="px-6 py-4 hover:bg-amber-100 transition">
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="flex-1 min-w-0">
-                      <p class="font-semibold text-gray-800 truncate">${app.mansion_name || app.title}</p>
-                      <p class="text-xs text-amber-700 mt-1">
-                        <span class="font-mono">${app.application_number}</span>
-                        <span class="ml-2">組合請求金額：${Number(app.kumiai_amount || 0).toLocaleString()}円</span>
-                      </p>
-                      <p class="text-xs text-gray-400 mt-0.5">${jst(app.updated_at)}</p>
-                    </div>
-                    <a href="/applications/${app.id}/motouke-b/confirm" class="bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition shrink-0 flex items-center gap-1">
-                      内容確認 →
-                    </a>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-          ` : ''}
+          ${(motoukeBWaiting.results as any[]).length > 0 ? dashSection('motoukeB', 'bg-amber-50 border border-amber-300',
+            `<span class="w-3 h-3 bg-amber-500 rounded-full animate-pulse"></span>
+             <h2 class="text-lg font-semibold text-amber-900">📬 管理組合宛の請求書 – 承認・回覧開始のお願い</h2>
+             <span class="bg-amber-500 text-white text-xs font-semibold px-2 py-1 rounded-full">${(motoukeBWaiting.results as any[]).length}件</span>`,
+            `<div class="px-4 py-2 mb-2 bg-amber-100/50 rounded text-xs text-amber-900">業務管理課が<strong>管理組合宛の請求書</strong>を作成・添付しました。内容をご確認いただき、<strong>承認・回覧開始</strong>を実施してください。</div>` +
+            dashTable(['物件番号', 'マンション名', '組合請求金額', '日時', ''],
+              (motoukeBWaiting.results as any[]).map((app: any) => dashRow(`/applications/${app.id}/motouke-b/confirm`, [
+                `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
+                `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}</td>`,
+                `<td class="px-3 py-1.5 text-amber-800 text-xs whitespace-nowrap">${Number(app.kumiai_amount || 0).toLocaleString()}円</td>`,
+                `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.updated_at)}</td>`,
+                `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/motouke-b/confirm" class="inline-block bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">内容確認 →</a></td>`,
+              ])).join(''))) : ''}
 
           <!-- 統計カード -->
           <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
@@ -625,6 +654,7 @@ app.get('/', async (c) => {
       if (e.target === this) closeSavedFilePreviewModal()
     })
   </script>
+${DASH_SCRIPT}
 ${reviewReturnScript()}
 </body>
 </html>`
