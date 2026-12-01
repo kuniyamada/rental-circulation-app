@@ -317,6 +317,34 @@ app.get('/', async (c) => {
         <h1 class="text-xl font-bold text-gray-800 mb-6">ダッシュボード</h1>
         ${pwChanged ? `<div class="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg text-sm mb-6">✅ パスワードを変更しました。</div>` : ''}
         <div class="space-y-8">
+          <!-- 自分の承認待ち（いちばん上） -->
+          ${pendingReviews.results.length > 0 ? `
+          <div class="bg-white rounded-xl shadow-sm border border-gray-100">
+            <div class="px-6 py-4 border-b border-gray-100 flex items-center gap-2">
+              <span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
+              <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
+              <span class="ml-auto bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>
+            </div>
+            <div class="divide-y divide-gray-50">
+              ${(pendingReviews.results as any[]).map(app => `
+                <div class="px-6 py-4 hover:bg-gray-50 transition">
+                  <div class="flex items-center justify-between">
+                    <div>
+                      <div class="flex items-center gap-2 mb-1">
+                        <span class="text-xs text-gray-400">${app.application_number}</span>
+                        ${app.resubmit_count > 0 ? `<span class="bg-purple-100 text-purple-600 text-xs px-2 py-0.5 rounded-full">再提出 ${app.resubmit_count}回</span>` : ''}
+                      </div>
+                      <p class="font-semibold text-gray-800">${app.mansion_name || app.title}</p>
+                      <p class="text-sm text-gray-500 mt-0.5">ステップ ${app.step_number}</p>
+                    </div>
+                    <a href="/applications/${app.id}/review/${app.step_id}" class="bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition">確認する</a>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          ` : ''}
+
           <!-- フロント向け：対応待ち請求書 -->
           ${(myPendingInbox.results as any[]).length > 0 ? `
           <div class="bg-orange-50 border border-orange-200 rounded-xl p-4">
@@ -379,80 +407,6 @@ app.get('/', async (c) => {
                   </tr>`).join('')}
                 </tbody>
               </table>
-            </div>
-          </div>
-          ` : ''}
-
-          <!-- 統計カード -->
-          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-              <div class="flex items-center justify-between">
-                <div><p class="text-xs text-gray-500">承認待ち</p><p class="text-3xl font-bold text-orange-500 mt-1">${pendingReviews.results.length}</p></div>
-                <div class="w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
-                  <svg class="w-5 h-5 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                </div>
-              </div>
-            </div>
-            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-              <div class="flex items-center justify-between">
-                <div><p class="text-xs text-gray-500">回答待ち（保留）</p><p class="text-3xl font-bold text-yellow-500 mt-1">${holdApps.results.length}</p></div>
-                <div class="w-10 h-10 bg-yellow-100 rounded-full flex items-center justify-center">
-                  <svg class="w-5 h-5 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                </div>
-              </div>
-            </div>
-            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-              <div class="flex items-center justify-between">
-                <div><p class="text-xs text-gray-500">差し戻し</p><p class="text-3xl font-bold text-orange-600 mt-1">${returnedApps.results.length}</p></div>
-                <div class="w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
-                  <svg class="w-5 h-5 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
-                </div>
-              </div>
-            </div>
-            <div class="rounded-xl shadow-sm border p-5 ${(motoukeBWaiting.results as any[]).length > 0 ? 'border-amber-300 bg-amber-50' : 'border-gray-100 bg-white'}">
-              <div class="flex items-center justify-between">
-                <div>
-                  <p class="text-xs ${(motoukeBWaiting.results as any[]).length > 0 ? 'text-amber-800 font-semibold' : 'text-gray-500'}">📬 管理組合宛 回覧開始待ち</p>
-                  <p class="text-3xl font-bold ${(motoukeBWaiting.results as any[]).length > 0 ? 'text-amber-600' : 'text-gray-300'} mt-1">${(motoukeBWaiting.results as any[]).length}</p>
-                </div>
-                <div class="w-10 h-10 ${(motoukeBWaiting.results as any[]).length > 0 ? 'bg-amber-100' : 'bg-gray-100'} rounded-full flex items-center justify-center">
-                  <svg class="w-5 h-5 ${(motoukeBWaiting.results as any[]).length > 0 ? 'text-amber-600' : 'text-gray-300'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
-                </div>
-              </div>
-            </div>
-            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-              <div class="flex items-center justify-between">
-                <div><p class="text-xs text-gray-500">自分の申請件数</p><p class="text-3xl font-bold text-[#396999] mt-1">${myApps.results.length}</p></div>
-                <div class="w-10 h-10 bg-[#D5E5F2] rounded-full flex items-center justify-center">
-                  <svg class="w-5 h-5 text-[#396999]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          ${pendingReviews.results.length > 0 ? `
-          <div class="bg-white rounded-xl shadow-sm border border-gray-100">
-            <div class="px-6 py-4 border-b border-gray-100 flex items-center gap-2">
-              <span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
-              <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
-              <span class="ml-auto bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>
-            </div>
-            <div class="divide-y divide-gray-50">
-              ${(pendingReviews.results as any[]).map(app => `
-                <div class="px-6 py-4 hover:bg-gray-50 transition">
-                  <div class="flex items-center justify-between">
-                    <div>
-                      <div class="flex items-center gap-2 mb-1">
-                        <span class="text-xs text-gray-400">${app.application_number}</span>
-                        ${app.resubmit_count > 0 ? `<span class="bg-purple-100 text-purple-600 text-xs px-2 py-0.5 rounded-full">再提出 ${app.resubmit_count}回</span>` : ''}
-                      </div>
-                      <p class="font-semibold text-gray-800">${app.mansion_name || app.title}</p>
-                      <p class="text-sm text-gray-500 mt-0.5">ステップ ${app.step_number}</p>
-                    </div>
-                    <a href="/applications/${app.id}/review/${app.step_id}" class="bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold px-4 py-2 rounded-lg transition">確認する</a>
-                  </div>
-                </div>
-              `).join('')}
             </div>
           </div>
           ` : ''}
@@ -537,6 +491,53 @@ app.get('/', async (c) => {
             </div>
           </div>
           ` : ''}
+
+          <!-- 統計カード -->
+          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+              <div class="flex items-center justify-between">
+                <div><p class="text-xs text-gray-500">承認待ち</p><p class="text-3xl font-bold text-orange-500 mt-1">${pendingReviews.results.length}</p></div>
+                <div class="w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
+                  <svg class="w-5 h-5 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                </div>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+              <div class="flex items-center justify-between">
+                <div><p class="text-xs text-gray-500">回答待ち（保留）</p><p class="text-3xl font-bold text-yellow-500 mt-1">${holdApps.results.length}</p></div>
+                <div class="w-10 h-10 bg-yellow-100 rounded-full flex items-center justify-center">
+                  <svg class="w-5 h-5 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                </div>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+              <div class="flex items-center justify-between">
+                <div><p class="text-xs text-gray-500">差し戻し</p><p class="text-3xl font-bold text-orange-600 mt-1">${returnedApps.results.length}</p></div>
+                <div class="w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
+                  <svg class="w-5 h-5 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
+                </div>
+              </div>
+            </div>
+            <div class="rounded-xl shadow-sm border p-5 ${(motoukeBWaiting.results as any[]).length > 0 ? 'border-amber-300 bg-amber-50' : 'border-gray-100 bg-white'}">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="text-xs ${(motoukeBWaiting.results as any[]).length > 0 ? 'text-amber-800 font-semibold' : 'text-gray-500'}">📬 管理組合宛 回覧開始待ち</p>
+                  <p class="text-3xl font-bold ${(motoukeBWaiting.results as any[]).length > 0 ? 'text-amber-600' : 'text-gray-300'} mt-1">${(motoukeBWaiting.results as any[]).length}</p>
+                </div>
+                <div class="w-10 h-10 ${(motoukeBWaiting.results as any[]).length > 0 ? 'bg-amber-100' : 'bg-gray-100'} rounded-full flex items-center justify-center">
+                  <svg class="w-5 h-5 ${(motoukeBWaiting.results as any[]).length > 0 ? 'text-amber-600' : 'text-gray-300'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+                </div>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+              <div class="flex items-center justify-between">
+                <div><p class="text-xs text-gray-500">自分の申請件数</p><p class="text-3xl font-bold text-[#396999] mt-1">${myApps.results.length}</p></div>
+                <div class="w-10 h-10 bg-[#D5E5F2] rounded-full flex items-center justify-center">
+                  <svg class="w-5 h-5 text-[#396999]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                </div>
+              </div>
+            </div>
+          </div>
 
           <!-- 自分の申請一覧 -->
           <div class="bg-white rounded-xl shadow-sm border border-gray-100">
