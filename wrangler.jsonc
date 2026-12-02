@@ -22,7 +22,9 @@
   "vars": {
     "BUDGET_ROOT_FOLDER_ID": "1nYk_1jl1MeBNfQ1ooSKpbjsLQHKLr0m3",
     // 見積書・請求書作成 管理簿: 元請の見積書を保存するGoogleドライブのフォルダID（秘密ではない）
-    "ESTIMATE_FOLDER_ID": "1pyrXBNriWJuH1gilSGUjvoYISQfOjwgB"
+    "ESTIMATE_FOLDER_ID": "1pyrXBNriWJuH1gilSGUjvoYISQfOjwgB",
+    // 請求書の金額読み取りAPI（合言葉 OCR_TOKEN は Cloudflare のシークレットに登録）
+    "OCR_API_URL": "https://invoice-ocr-api.yamazaki-8cf.workers.dev/extract"
   },
   "r2_buckets": [
     {

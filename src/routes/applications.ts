@@ -1227,7 +1227,7 @@ applications.get('/new', async (c) => {
                 st.className = 'text-xs text-[#396999] font-semibold'
                 var fd = new FormData(); fd.append('file', f)
                 fetch('/applications/ocr-amount', { method: 'POST', body: fd, credentials: 'same-origin' })
-                  .then(function (r) { return r.json() })
+                  .then(function (r) { return r.json().catch(function () { return { error: '読み取りAPIの返事を読めませんでした（' + r.status + '）' } }) })
                   .then(function (j) {
                     if (touched && digits(input.value)) { st.textContent = ''; return }
                     if (j && j.amount > 0) {
@@ -1235,11 +1235,11 @@ applications.get('/new', async (c) => {
                       st.textContent = '✓ 請求書から読み取りました。違っていたら直してください'
                       st.className = 'text-xs text-emerald-700'
                     } else {
-                      st.textContent = '金額を読み取れませんでした。わかれば入力してください（空でも申請できます）'
+                      st.textContent = '⚠ ' + ((j && j.error) ? j.error : '金額を読み取れませんでした') + '。手で入力してください（空でも申請できます）'
                       st.className = 'text-xs text-amber-700'
                     }
                   })
-                  .catch(function () { st.textContent = '読み取りに失敗しました。わかれば入力してください（空でも申請できます）'; st.className = 'text-xs text-amber-700' })
+                  .catch(function (err) { st.textContent = '⚠ 読み取りに失敗しました（' + (err && err.message ? err.message : '通信エラー') + '）。手で入力してください（空でも申請できます）'; st.className = 'text-xs text-amber-700' })
               })
             })()
           </script>`
