@@ -330,8 +330,9 @@ app.get('/', async (c) => {
     } else if (app.has_kumiai_pdf > 0) {
       // 管理組合宛請求書PDFはアップロード済みだが、まだ申請者が「承認・回覧開始」していない
       subBadge = `<span class="ml-1 text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-400 animate-pulse">📬 管理組合宛 回覧開始待ち</span>`
-    } else if (app.status === 'completed' || app.status === 'circulating') {
+    } else if ((app.status === 'completed' || app.status === 'circulating') && (user.role === 'operations' || user.role === 'admin' || user.is_admin)) {
       // 申請A は進行中/完了だが、業務管理課がまだ管理組合宛請求書PDFをアップロードしていない
+      // （この札は業務管理課・管理者にだけ表示する）
       subBadge = `<span class="ml-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-gray-50 text-gray-600 border border-gray-300">📬 管理組合宛 作成待ち</span>`
     }
     return baseBadge + subBadge
