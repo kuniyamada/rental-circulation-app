@@ -118,30 +118,46 @@ export const SIDEBAR_CSS = `<style>
     .bottom-nav-item.active { color: #396999; }
     .bottom-nav-item svg { width: 1.25rem; height: 1.25rem; }
     .bottom-nav-item span { font-size: 10px; font-weight: 500; line-height: 1; }
-    /* PC：左メニューを隠して画面を広く使う（状態は記憶） */
+    /* PC：左メニューを「アイコンだけの細い帯」にたたんで画面を広く使う（状態は記憶） */
     .sb-label-show { display: none; }
     html.sidebar-collapsed .sb-label-show { display: inline; }
     html.sidebar-collapsed .sb-label-hide { display: none; }
     @media (min-width: 1024px) {
-      #sidebar { transition: transform .2s; }
-      html.sidebar-collapsed #sidebar { transform: translateX(-100%); }
-      html.sidebar-collapsed .main-area { margin-left: 0; }
+      #sidebar { transition: width .2s; }
+      html.sidebar-collapsed #sidebar { width: 4rem !important; transform: none !important; overflow-x: hidden; }
+      html.sidebar-collapsed .main-area { margin-left: 4rem !important; }
+      html.sidebar-collapsed #sidebar nav { padding: .5rem; }
+      html.sidebar-collapsed #sidebar .sb-text { display: none !important; }
+      html.sidebar-collapsed #sidebar .sidebar-item { justify-content: center; gap: 0; padding: .625rem 0; }
+      html.sidebar-collapsed #sidebar .sidebar-item.sidebar-sub { padding: .4rem 0; }
+      html.sidebar-collapsed #sidebar .send-group { padding: .25rem; margin: .25rem 0; }
+      html.sidebar-collapsed #sidebar .send-btn { justify-content: center; gap: 0; padding: .5rem 0; }
+      html.sidebar-collapsed #sidebar .sb-sub { margin-left: 0; padding-left: 0; border-left: 0; }
     }
   </style>
   <script>
     try { if (localStorage.getItem('sidebarCollapsed') === '1') document.documentElement.classList.add('sidebar-collapsed') } catch (e) {}
+    // たたんでいるときだけ、アイコンにマウスを乗せると名前が出るようにする
+    function sbApplyTips() {
+      var on = document.documentElement.classList.contains('sidebar-collapsed')
+      document.querySelectorAll('#sidebar [data-tip]').forEach(function (el) {
+        if (on) el.setAttribute('title', el.getAttribute('data-tip')); else el.removeAttribute('title')
+      })
+    }
+    document.addEventListener('DOMContentLoaded', sbApplyTips)
     function toggleSidebarCollapse() {
       var on = document.documentElement.classList.toggle('sidebar-collapsed')
       try { localStorage.setItem('sidebarCollapsed', on ? '1' : '0') } catch (e) {}
+      sbApplyTips()
     }
   </script>`
 
 /** PC用：左メニューを隠す／表示するボタン（上部バーの左に置く） */
 export function sidebarCollapseBtn(): string {
-  return `<button type="button" onclick="toggleSidebarCollapse()" title="左のメニューを隠して、画面を広く使えます（もう一度押すと元に戻ります）"
+  return `<button type="button" onclick="toggleSidebarCollapse()" title="左のメニューをアイコンだけの細い帯にたたんで、画面を広く使えます（もう一度押すと元に戻ります）"
     class="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-100 transition whitespace-nowrap">
     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
-    <span class="sb-label-hide">メニューを隠す</span><span class="sb-label-show">メニューを表示</span>
+    <span class="sb-label-hide">メニューをたたむ</span><span class="sb-label-show">メニューを広げる</span>
   </button>`
 }
 
@@ -157,9 +173,9 @@ export function sidebarNav(user: any, title: string): string {
   const I: Record<string, string> = {"ダッシュボード": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6\"/></svg>", "新規申請": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M12 4v16m8-8H4\"/></svg>", "申請一覧・検索": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2\"/></svg>", "パスワード変更": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z\"/></svg>", "ユーザー管理": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z\"/></svg>", "役割管理": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z\"/></svg>", "マンション管理マスタ": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-2 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4\"/></svg>", "担当者設定": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z\"/></svg>", "メール設定": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z\"/></svg>", "リマインダー設定": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9\"/></svg>", "LINE WORKS設定": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z\"/></svg>", "ログイン履歴": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1\"/></svg>", "データバックアップ": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4\"/></svg>", "Drive自動保存": "<svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z\"/></svg>"}
 
   const item = (href: string, label: string, active: boolean, icon: string, extra = '') =>
-    `<a href="${href}" class="sidebar-item ${active ? 'active' : ''} ${extra}">${icon}<span class="truncate">${label}</span></a>`
+    `<a href="${href}" class="sidebar-item ${active ? 'active' : ''} ${extra}" data-tip="${label}">${icon}<span class="truncate sb-text">${label}</span></a>`
   const heading = (t: string) =>
-    `<p class="pt-3 pb-1 px-4 text-[11px] font-semibold text-gray-400 tracking-wider">${t}</p>`
+    `<p class="sb-text pt-3 pb-1 px-4 text-[11px] font-semibold text-gray-400 tracking-wider">${t}</p>`
 
   // 管理者設定（3グループ）
   const adminGroups: { name: string; items: { href: string; label: string; active: boolean; icon: string; extra?: string }[] }[] = [
@@ -195,14 +211,14 @@ export function sidebarNav(user: any, title: string): string {
         ${item('/inbox', '請求書受付管理（一覧）', title.includes('請求書受付'), '<span class="w-4 text-center text-sm leading-none">📥</span>')}
         <!-- 担当者へ送る（2つの送り方を同じ色・同じ枠でまとめる） -->
         <div class="send-group">
-          <p class="send-group-title">📤 担当者へ請求書を送る</p>
-          <a href="/inbox/new" class="send-btn ${title.includes('請求書登録') ? 'is-active' : ''}">
+          <p class="send-group-title sb-text">📤 担当者へ請求書を送る</p>
+          <a href="/inbox/new" class="send-btn ${title.includes('請求書登録') ? 'is-active' : ''}" data-tip="担当者へ請求書を送る：1件ずつ登録・送信">
             <span class="send-btn-icon">＋</span>
-            <span class="flex-1 leading-tight">1件ずつ登録・送信</span>
+            <span class="flex-1 leading-tight sb-text">1件ずつ登録・送信</span>
           </a>
-          <a href="/inbox/bulk" class="send-btn ${title.includes('まとめて登録') ? 'is-active' : ''}">
+          <a href="/inbox/bulk" class="send-btn ${title.includes('まとめて登録') ? 'is-active' : ''}" data-tip="担当者へ請求書を送る：まとめて登録・送信">
             <span class="send-btn-icon">📚</span>
-            <span class="flex-1 leading-tight">まとめて登録・送信<span class="send-btn-sub">複数の物件を一度に</span></span>
+            <span class="flex-1 leading-tight sb-text">まとめて登録・送信<span class="send-btn-sub">複数の物件を一度に</span></span>
           </a>
         </div>
         ${item('/inbox/estimates', '見積書・請求書作成 管理簿', title.includes('管理簿'), '<span class="w-4 text-center text-sm leading-none">📒</span>')}
@@ -217,15 +233,15 @@ export function sidebarNav(user: any, title: string): string {
 
         ${user.is_admin ? `
         <details id="adminMenu" class="admin-menu" ${adminActive ? 'open data-forced="1"' : ''}>
-          <summary class="sidebar-item select-none ${adminActive ? 'text-[#396999] font-semibold' : ''}">
+          <summary class="sidebar-item select-none ${adminActive ? 'text-[#396999] font-semibold' : ''}" data-tip="管理者設定（押すと開きます）">
             <span class="w-4 text-center text-sm leading-none">⚙️</span>
-            <span class="flex-1">管理者設定</span>
-            ${user.test_mode ? '<span class="text-[10px] bg-yellow-100 text-yellow-800 border border-yellow-300 px-1.5 rounded-full">🧪ON</span>' : ''}
-            <svg class="admin-chevron w-3.5 h-3.5 text-gray-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+            <span class="flex-1 sb-text">管理者設定</span>
+            ${user.test_mode ? '<span class="sb-text text-[10px] bg-yellow-100 text-yellow-800 border border-yellow-300 px-1.5 rounded-full">🧪ON</span>' : ''}
+            <svg class="sb-text admin-chevron w-3.5 h-3.5 text-gray-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
-          <div class="ml-3 pl-2 border-l border-gray-200 pb-1">
+          <div class="sb-sub ml-3 pl-2 border-l border-gray-200 pb-1">
             ${adminGroups.map(g => `
-              <p class="pt-1.5 px-3 text-[10px] font-semibold text-gray-400 tracking-wider">${g.name}</p>
+              <p class="sb-text pt-1.5 px-3 text-[10px] font-semibold text-gray-400 tracking-wider">${g.name}</p>
               ${g.items.map(i => item(i.href, i.label, i.active, i.icon, (i.extra || '') + ' sidebar-sub')).join('')}
             `).join('')}
           </div>
