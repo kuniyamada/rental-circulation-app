@@ -283,9 +283,12 @@ function escHtml(v: any): string {
 }
 
 // 一覧に出す業者名の表示（長い名前は途中で切り、マウスを乗せると全部見える）
-// 表示用に短くする：「株式会社」→「㈱」（前後の空白も詰める）。保存している名前はそのまま
+// 表示用に短くする：「株式会社」→「㈱」、「有限会社」→「㈲」（前後の空白も詰める）。保存している名前はそのまま
 export function shortVendor(name: any): string {
-  return String(name ?? '').replace(/[\s\u3000]*株式会社[\s\u3000]*/g, '㈱').trim()
+  return String(name ?? '')
+    .replace(/[\s\u3000]*株式会社[\s\u3000]*/g, '㈱')
+    .replace(/[\s\u3000]*有限会社[\s\u3000]*/g, '㈲')
+    .trim()
 }
 
 export function vendorCell(name: any, status?: any, maxW = 'max-w-[170px]'): string {
