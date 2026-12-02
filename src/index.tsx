@@ -10,7 +10,7 @@ import admin from './routes/admin'
 import inbox from './routes/inbox'
 import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn, reviewReturnScript } from './routes/layout'
 import { findBudget, openBudgetFile, BudgetError } from './lib/budget'
-import { yenCell, catchUpInBackground } from './lib/invoice-amount'
+import { yenCell, vendorCell, catchUpInBackground } from './lib/invoice-amount'
 
 type Bindings = {
   DB: D1Database
@@ -411,13 +411,14 @@ app.get('/', async (c) => {
             `<span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
              <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
              <span class="bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>`,
-            dashTable(['物件番号', 'マンション名', '申請者', '支払先', '<span class="block text-right">請求金額</span>', '段階', '申請日', ''],
+            dashTable(['物件番号', 'マンション名', '申請者', '支払先', '<span class="block text-right">請求金額</span>', '請求業者', '段階', '申請日', ''],
               (pendingReviews.results as any[]).map((app: any) => dashRow(`/applications/${app.id}/review/${app.step_id}`, [
                 `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
                 `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}${app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出${app.resubmit_count}回</span>` : ''}</td>`,
                 `<td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${dashEsc(app.applicant_name || '-')}</td>`,
                 `<td class="px-3 py-1.5 whitespace-nowrap">${dashPay(app)}</td>`,
                 `<td class="px-3 py-1.5 whitespace-nowrap text-right text-gray-800">${yenCell(app.invoice_amount, app.amount_status)}</td>`,
+                `<td class="px-3 py-1.5 whitespace-nowrap text-xs text-gray-700">${vendorCell(app.vendor_name, app.vendor_status, 'max-w-[160px]')}</td>`,
                 `<td class="px-3 py-1.5 whitespace-nowrap">${dashStep(app.step_number)}</td>`,
                 `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.created_at, 10)}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/review/${app.step_id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">確認する</a></td>`,
@@ -470,6 +471,7 @@ app.get('/', async (c) => {
                     <th class="px-3 py-1.5 text-left font-semibold">マンション</th>
                     <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">担当</th>
                     <th class="px-3 py-1.5 text-right font-semibold whitespace-nowrap">請求金額</th>
+                    <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">請求業者</th>
                     <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">登録日</th>
                     <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">再通知</th>
                     <th class="px-3 py-1.5"></th>
@@ -481,6 +483,7 @@ app.get('/', async (c) => {
                     <td class="px-3 py-1.5 font-semibold text-gray-800">${item.mansion_name || '-'}</td>
                     <td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${item.front_name || '-'}</td>
                     <td class="px-3 py-1.5 text-right text-gray-800 whitespace-nowrap">${yenCell(item.invoice_amount, item.amount_status)}</td>
+                    <td class="px-3 py-1.5 text-xs text-gray-700 whitespace-nowrap">${vendorCell(item.vendor_name, item.vendor_status, 'max-w-[160px]')}</td>
                     <td class="px-3 py-1.5 text-gray-500 text-xs whitespace-nowrap">${jst(item.created_at, 10) || '-'}</td>
                     <td class="px-3 py-1.5 text-xs whitespace-nowrap">${item.remind_count > 0 ? `<span class="text-orange-600">${item.remind_count}回送信済</span>` : '<span class="text-gray-400">未送信</span>'}</td>
                     <td class="px-3 py-1 text-right">
@@ -608,6 +611,7 @@ app.get('/', async (c) => {
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">マンション名</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">支払先</th>
                       <th class="px-4 py-3 text-right text-xs font-semibold text-gray-500 whitespace-nowrap">請求金額</th>
+                      <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">請求業者</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">状態</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">申請日</th>
                     </tr>
@@ -619,6 +623,7 @@ app.get('/', async (c) => {
                         <td class="px-4 py-3 font-medium text-gray-800">${app.mansion_name || app.title}</td>
                         <td class="px-4 py-3">${app.payment_target === 'kumiai' ? '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full">管理組合</span>' : app.td_type === 'motouke' ? '<span class="bg-[#D5E5F2] text-[#2E5580] text-xs px-2 py-0.5 rounded-full">会社(TD/元請)</span>' : '<span class="bg-[#D5E5F2] text-[#2E5580] text-xs px-2 py-0.5 rounded-full">会社(TD)</span>'}</td>
                         <td class="px-4 py-3 text-right text-gray-800 whitespace-nowrap">${yenCell(app.invoice_amount, app.amount_status)}</td>
+                        <td class="px-4 py-3 text-xs text-gray-700 whitespace-nowrap">${vendorCell(app.vendor_name, app.vendor_status, 'max-w-[160px]')}</td>
                         <td class="px-4 py-3">${motoukeStatusBadge(app)}</td>
                         <td class="px-4 py-3 text-gray-400 text-xs">${jst(app.created_at, 10)}</td>
                       </tr>
@@ -756,7 +761,7 @@ app.get('/api/cron/amounts', async (c) => {
   const okTokens = [(c.env as any).REMINDER_TOKEN, (c.env as any).AMOUNT_TOKEN].filter(Boolean) as string[]
   const given = c.req.header('X-Reminder-Token') || c.req.query('token') || ''
   if (!given || !okTokens.includes(given)) return c.json({ error: 'unauthorized' }, 401)
-  const { ocrConfigured, catchUpAmounts, copyAmountsFromSuccessors, countUnreadApps } = await import('./lib/invoice-amount')
+  const { ocrConfigured, catchUpAmounts, copyAmountsFromSuccessors, countUnreadApps, countUnreadVendors } = await import('./lib/invoice-amount')
   if (!ocrConfigured(c.env)) return c.json({ ok: false, error: '読み取りの設定（OCR_API_URL / OCR_TOKEN）がありません' })
   // scope=all: 完了・取り下げなども含める（テスト申請は除く）
   const all = c.req.query('scope') === 'all'
@@ -765,7 +770,7 @@ app.get('/api/cron/amounts', async (c) => {
   const done = await catchUpAmounts(c.env, n, { all })
   const copied = copiedBefore + await copyAmountsFromSuccessors(c.env.DB)
   const inboxLeft = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL AND amount_status IS NULL`).first() as any
-  const left = Number(inboxLeft?.n || 0) + await countUnreadApps(c.env.DB, all)
+  const left = Number(inboxLeft?.n || 0) + await countUnreadApps(c.env.DB, all) + await countUnreadVendors(c.env.DB, all)
   return c.json({ ok: true, read: done, copied, left })
 })
 

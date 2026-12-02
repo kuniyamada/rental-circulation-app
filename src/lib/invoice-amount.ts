@@ -30,9 +30,17 @@ export function readableFile(name: string): boolean {
 }
 
 // ファイルの中身を読み取りAPIに送って、金額（税込）を返す。読めなかったら amount=null
-export async function ocrAmount(env: any, data: ArrayBuffer, name: string, type?: string): Promise<{ amount: number | null; error?: string }> {
-  if (!ocrConfigured(env)) return { amount: null, error: '読み取りの設定がありません' }
-  if (!readableFile(name)) return { amount: null, error: 'PDF・画像以外は読み取れません' }
+export type OcrResult = { amount: number | null; vendor: string | null; error?: string }
+
+// 業者名を整える（空白をまとめる・長すぎるものは切る）
+export function cleanVendor(v: any): string | null {
+  const s = String(v ?? '').replace(/[\s\u3000]+/g, ' ').trim().slice(0, 100)
+  return s || null
+}
+
+export async function ocrAmount(env: any, data: ArrayBuffer, name: string, type?: string): Promise<OcrResult> {
+  if (!ocrConfigured(env)) return { amount: null, vendor: null, error: '読み取りの設定がありません' }
+  if (!readableFile(name)) return { amount: null, vendor: null, error: 'PDF・画像以外は読み取れません' }
   try {
     const form = new FormData()
     form.append('file', new Blob([data], { type: mimeOf(name, type) }), name || 'invoice.pdf')
@@ -40,19 +48,20 @@ export async function ocrAmount(env: any, data: ArrayBuffer, name: string, type?
     const text = await res.text()
     let j: any = {}
     try { j = JSON.parse(text) } catch { /* 下で扱う */ }
-    if (!res.ok) return { amount: null, error: String(j?.error || `読み取りAPIエラー（${res.status}）`).slice(0, 200) }
+    if (!res.ok) return { amount: null, vendor: null, error: String(j?.error || `読み取りAPIエラー（${res.status}）`).slice(0, 200) }
+    const vendor = cleanVendor(j?.vendor)
     const n = Math.round(Number(j?.amount))
-    if (!Number.isFinite(n) || n <= 0) return { amount: null, error: '金額を読み取れませんでした' }
-    return { amount: n }
+    if (!Number.isFinite(n) || n <= 0) return { amount: null, vendor, error: '金額を読み取れませんでした' }
+    return { amount: n, vendor }
   } catch (e: any) {
-    return { amount: null, error: String(e?.message || e).slice(0, 200) }
+    return { amount: null, vendor: null, error: String(e?.message || e).slice(0, 200) }
   }
 }
 
 // R2 のファイルを読み取る
-async function ocrR2(env: any, key: string, name: string): Promise<{ amount: number | null; error?: string }> {
+async function ocrR2(env: any, key: string, name: string): Promise<OcrResult> {
   const obj = await env.R2.get(key)
-  if (!obj) return { amount: null, error: 'ファイルが見つかりません' }
+  if (!obj) return { amount: null, vendor: null, error: 'ファイルが見つかりません' }
   return ocrAmount(env, await obj.arrayBuffer(), name, obj.httpMetadata?.contentType)
 }
 
@@ -66,15 +75,73 @@ export async function readInboxAmount(env: any, inboxId: number): Promise<void> 
   const claim = await db.prepare(`UPDATE invoice_inbox SET amount_status = 'reading', amount_read_at = datetime('now') WHERE id = ? AND ${CLAIM_COND}`).bind(inboxId).run()
   if (!claim.meta.changes) return
   const row = await db.prepare('SELECT attachment_key, attachment_name FROM invoice_inbox WHERE id = ?').bind(inboxId).first() as any
-  const r = row?.attachment_key ? await ocrR2(env, row.attachment_key, row.attachment_name || 'invoice.pdf') : { amount: null, error: '請求書がありません' }
+  const r: OcrResult = row?.attachment_key ? await ocrR2(env, row.attachment_key, row.attachment_name || 'invoice.pdf') : { amount: null, vendor: null, error: '請求書がありません' }
   if (r.error) console.error('[amount] inbox', inboxId, r.error)
   // 読んでいる間に手で直された場合は上書きしない
   await db.prepare(`UPDATE invoice_inbox SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`)
     .bind(r.amount, r.amount != null ? 'ok' : 'failed', inboxId).run()
+  await saveInboxVendor(db, inboxId, r.vendor, false)
   // この受付から作られた申請で、まだ金額が無いものにも入れる
   if (r.amount != null) {
     await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = 'ok' WHERE id = (SELECT application_id FROM invoice_inbox WHERE id = ?) AND (amount_status IS NULL OR amount_status IN ('reading', 'failed'))`)
       .bind(r.amount, inboxId).run()
+  }
+}
+
+// 業者名を保存する（手で入力した業者名は上書きしない）。onlyReading=true なら「読み取り中」のときだけ
+async function saveInboxVendor(db: D1Database, inboxId: number, vendor: string | null, onlyReading: boolean): Promise<void> {
+  await db.prepare(`UPDATE invoice_inbox SET vendor_name = ?, vendor_status = ? WHERE id = ? AND ${onlyReading ? "vendor_status = 'reading'" : "COALESCE(vendor_status, '') <> 'manual'"}`)
+    .bind(vendor, vendor ? 'ok' : 'failed', inboxId).run()
+  if (vendor) {
+    await db.prepare(`UPDATE applications SET vendor_name = ?, vendor_status = 'ok' WHERE id = (SELECT application_id FROM invoice_inbox WHERE id = ?) AND (vendor_status IS NULL OR vendor_status IN ('reading', 'failed'))`)
+      .bind(vendor, inboxId).run()
+  }
+}
+async function saveAppVendor(db: D1Database, appId: number, vendor: string | null, status: string | null, onlyReading: boolean): Promise<void> {
+  await db.prepare(`UPDATE applications SET vendor_name = ?, vendor_status = ? WHERE id = ? AND ${onlyReading ? "vendor_status = 'reading'" : "COALESCE(vendor_status, '') <> 'manual'"}`)
+    .bind(vendor, status || (vendor ? 'ok' : 'failed'), appId).run()
+}
+
+// 業者名の読み取りの順番取り（金額とは別。金額がもう入っている受付・申請の業者名だけを読むときに使う）
+const VCLAIM_COND = `(vendor_status IS NULL OR (vendor_status = 'reading' AND (vendor_read_at IS NULL OR vendor_read_at < datetime('now', '-10 minutes'))))`
+
+// 請求書受付の業者名だけを読む（金額は、読み取れていなかったときだけ入れる）
+export async function readInboxVendor(env: any, inboxId: number): Promise<void> {
+  if (!ocrConfigured(env) || !inboxId) return
+  const db = env.DB as D1Database
+  const claim = await db.prepare(`UPDATE invoice_inbox SET vendor_status = 'reading', vendor_read_at = datetime('now') WHERE id = ? AND ${VCLAIM_COND}`).bind(inboxId).run()
+  if (!claim.meta.changes) return
+  const row = await db.prepare('SELECT attachment_key, attachment_name FROM invoice_inbox WHERE id = ?').bind(inboxId).first() as any
+  const r: OcrResult = row?.attachment_key ? await ocrR2(env, row.attachment_key, row.attachment_name || 'invoice.pdf') : { amount: null, vendor: null, error: '請求書がありません' }
+  if (r.error) console.error('[vendor] inbox', inboxId, r.error)
+  await saveInboxVendor(db, inboxId, r.vendor, true)
+  if (r.amount != null) {
+    await db.prepare(`UPDATE invoice_inbox SET invoice_amount = ?, amount_status = 'ok' WHERE id = ? AND amount_status = 'failed'`).bind(r.amount, inboxId).run()
+  }
+}
+
+// 申請の業者名だけを読む（同じ請求書ファイルをすでに読んだものがあれば、それを使う）
+export async function readAppVendor(env: any, appId: number): Promise<void> {
+  if (!ocrConfigured(env) || !appId) return
+  const db = env.DB as D1Database
+  const claim = await db.prepare(`UPDATE applications SET vendor_status = 'reading', vendor_read_at = datetime('now') WHERE id = ? AND ${VCLAIM_COND}`).bind(appId).run()
+  if (!claim.meta.changes) return
+  const att = await db.prepare(`SELECT file_key, file_name FROM attachments WHERE application_id = ? AND file_type = 'invoice1' ORDER BY id DESC LIMIT 1`).bind(appId).first() as any
+  if (att?.file_key) {
+    const same = await db.prepare(`
+      SELECT vendor_name AS vn, vendor_status AS vs FROM applications a
+        WHERE a.id <> ?1 AND a.vendor_name IS NOT NULL AND a.vendor_status IN ('ok', 'manual')
+          AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1' AND t.file_key = ?2)
+      UNION ALL
+      SELECT vendor_name, vendor_status FROM invoice_inbox WHERE attachment_key = ?2 AND vendor_name IS NOT NULL AND vendor_status IN ('ok', 'manual')
+      LIMIT 1`).bind(appId, att.file_key).first() as any
+    if (same?.vn) { await saveAppVendor(db, appId, same.vn, same.vs, true); return }
+  }
+  const r: OcrResult = att?.file_key ? await ocrR2(env, att.file_key, att.file_name || 'invoice.pdf') : { amount: null, vendor: null, error: '請求書①がありません' }
+  if (r.error) console.error('[vendor] app', appId, r.error)
+  await saveAppVendor(db, appId, r.vendor, null, true)
+  if (r.amount != null) {
+    await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = 'ok' WHERE id = ? AND amount_status = 'failed'`).bind(r.amount, appId).run()
   }
 }
 
@@ -96,13 +163,17 @@ export async function readAppAmount(env: any, appId: number): Promise<void> {
       LIMIT 1`).bind(appId, att.file_key).first() as any
     if (same?.amt != null) {
       await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`).bind(same.amt, same.st, appId).run()
+      // 業者名は別に用意（同じファイルの業者名があれば写す・無ければ読む）
+      const cur = await db.prepare('SELECT vendor_status FROM applications WHERE id = ?').bind(appId).first() as any
+      if (!cur?.vendor_status) await readAppVendor(env, appId)
       return
     }
   }
-  const r = att?.file_key ? await ocrR2(env, att.file_key, att.file_name || 'invoice.pdf') : { amount: null, error: '請求書①がありません' }
+  const r: OcrResult = att?.file_key ? await ocrR2(env, att.file_key, att.file_name || 'invoice.pdf') : { amount: null, vendor: null, error: '請求書①がありません' }
   if (r.error) console.error('[amount] app', appId, r.error)
   await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`)
     .bind(r.amount, r.amount != null ? 'ok' : 'failed', appId).run()
+  await saveAppVendor(db, appId, r.vendor, null, false)
 }
 
 // まだ読んでいない「今動いている分」を少しずつ読む（画面を開いたついでに裏で動かす）
@@ -117,11 +188,30 @@ export async function copyAmountsFromSuccessors(db: D1Database): Promise<number>
         amount_status = (SELECT s.amount_status FROM applications s WHERE s.original_application_id = applications.id AND s.invoice_amount IS NOT NULL ORDER BY s.id DESC LIMIT 1)
       WHERE amount_status IS NULL AND status IN ('returned', 'rejected')
         AND EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = applications.id AND s.invoice_amount IS NOT NULL)`).run()
-    const n = r.meta.changes || 0
+    const v = await db.prepare(`
+      UPDATE applications SET
+        vendor_name = (SELECT s.vendor_name FROM applications s WHERE s.original_application_id = applications.id AND s.vendor_name IS NOT NULL ORDER BY s.id DESC LIMIT 1),
+        vendor_status = (SELECT s.vendor_status FROM applications s WHERE s.original_application_id = applications.id AND s.vendor_name IS NOT NULL ORDER BY s.id DESC LIMIT 1)
+      WHERE vendor_status IS NULL AND status IN ('returned', 'rejected')
+        AND EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = applications.id AND s.vendor_name IS NOT NULL)`).run()
+    const n = (r.meta.changes || 0) + (v.meta.changes || 0)
     total += n
     if (!n) break
   }
   return total
+}
+
+// まだ業者名を読んでいない件数（金額は入っているもの）
+export async function countUnreadVendors(db: D1Database, all: boolean): Promise<number> {
+  const row = await db.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL AND amount_status IS NOT NULL AND amount_status <> 'reading' AND vendor_status IS NULL)
+    + (SELECT COUNT(*) FROM applications a
+        WHERE ${all ? "a.status <> 'draft' AND COALESCE(a.is_test, 0) = 0" : "a.status IN ('circulating', 'on_hold', 'returned')"}
+          AND a.amount_status IS NOT NULL AND a.amount_status <> 'reading' AND a.vendor_status IS NULL
+          AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status IN ('returned', 'rejected'))
+          AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')) AS n`).first() as any
+  return Number(row?.n || 0)
 }
 
 // まだ読んでいない申請の件数（opts.all=true なら完了・取り下げも含む。テスト申請・再申請済の差し戻しは数えない）
@@ -153,7 +243,32 @@ export async function catchUpAmounts(env: any, limit = 2, opts: { all?: boolean 
       AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')
     ORDER BY a.id DESC LIMIT ?`).bind(limit - done).all()).results || []) as any[]
   await Promise.all(appRows.map(r => readAppAmount(env, r.id)))
-  return done + appRows.length
+  done += appRows.length
+  if (done >= limit) return done
+
+  // 業者名がまだの分（金額は入っているもの）
+  const vstuck = `(vendor_status IS NULL OR (vendor_status = 'reading' AND (vendor_read_at IS NULL OR vendor_read_at < datetime('now', '-10 minutes'))))`
+  const vInbox = ((await db.prepare(`
+    SELECT id FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL
+      AND amount_status IS NOT NULL AND amount_status <> 'reading' AND ${vstuck}
+    ORDER BY id DESC LIMIT ?`).bind(limit - done).all()).results || []) as any[]
+  await Promise.all(vInbox.map(r => readInboxVendor(env, r.id)))
+  done += vInbox.length
+  if (done >= limit) return done
+  const vApps = ((await db.prepare(`
+    SELECT a.id, (SELECT t.file_key FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1' ORDER BY t.id DESC LIMIT 1) AS fk
+    FROM applications a
+    WHERE ${opts.all ? "a.status <> 'draft' AND COALESCE(a.is_test, 0) = 0" : "a.status IN ('circulating', 'on_hold', 'returned')"}
+      AND a.amount_status IS NOT NULL AND a.amount_status <> 'reading'
+      AND ${vstuck.replace(/vendor_/g, 'a.vendor_')}
+      AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status IN ('returned', 'rejected'))
+      AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')
+    ORDER BY a.id DESC LIMIT ?`).bind((limit - done) * 3).all()).results || []) as any[]
+  // 同じ請求書ファイルは1回だけ読む（残りは次の回に、読んだ業者名を写す）
+  const seen = new Set<string>()
+  const pick = vApps.filter(r => { const k = String(r.fk || r.id); if (seen.has(k)) return false; seen.add(k); return true }).slice(0, limit - done)
+  await Promise.all(pick.map(r => readAppVendor(env, r.id)))
+  return done + pick.length
 }
 
 // 画面を開いたついでに裏で少しだけ読む（画面の表示は待たせない）
@@ -161,6 +276,21 @@ export function catchUpInBackground(c: any, limit = 2): void {
   if (!ocrConfigured(c.env)) return
   const p = (async () => { try { await catchUpAmounts(c.env, limit) } catch (e) { console.error('[amount] catch-up', e) } })()
   try { c.executionCtx.waitUntil(p) } catch { /* ローカル等 */ }
+}
+
+function escHtml(v: any): string {
+  return String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as any)[ch])
+}
+
+// 一覧に出す業者名の表示（長い名前は途中で切り、マウスを乗せると全部見える）
+export function vendorCell(name: any, status?: any, maxW = 'max-w-[170px]'): string {
+  if (name) {
+    const note = status === 'manual' ? '（手で入力）' : ''
+    return `<span class="inline-block ${maxW} truncate align-bottom" title="${escHtml(name)}${note}">${escHtml(name)}</span>`
+  }
+  if (status === 'reading') return '<span class="text-[11px] text-gray-400" title="請求書から業者名を読み取っています">読取中…</span>'
+  if (status === 'failed') return '<span class="text-gray-300" title="請求書から業者名を読み取れませんでした">－</span>'
+  return '<span class="text-gray-300">－</span>'
 }
 
 // 一覧に出す金額の表示

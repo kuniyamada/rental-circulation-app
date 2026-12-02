@@ -8,7 +8,7 @@ import { budgetConfigured } from '../lib/budget'
 import { maybeSyncAssignees } from '../lib/assignee-sync'
 import { saveLedgerToDrive, estimateFolderConfigured } from '../lib/estimate-ledger'
 import { DriveClient } from '../lib/drive-client'
-import { readInboxAmount, catchUpInBackground, yenCell } from '../lib/invoice-amount'
+import { readInboxAmount, catchUpInBackground, yenCell, vendorCell, cleanVendor } from '../lib/invoice-amount'
 import { INBOX_MAX_PDFS, inboxFiles, inboxFileLabel, fileOf, validPdf, putInboxPdf, deleteInboxPdfIfUnused } from '../lib/inbox-files'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
@@ -350,6 +350,7 @@ inbox.get('/', async (c) => {
                   <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">マンション</th>
                   <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">担当フロント</th>
                   <th class="px-2 py-2 text-right text-xs font-semibold text-gray-500 whitespace-nowrap">請求金額</th>
+                  <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">請求業者</th>
                   <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">添付PDF</th>
                   <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">通知</th>
                   <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">状態</th>
@@ -370,6 +371,7 @@ inbox.get('/', async (c) => {
                     </td>
                     <td class="px-2 py-1.5 whitespace-nowrap text-gray-800" title="${esc(item.front_email || '')}">${esc(item.front_name || '-')}</td>
                     <td class="px-2 py-1.5 whitespace-nowrap text-right text-gray-800">${yenCell(item.invoice_amount, item.amount_status)}</td>
+                    <td class="px-2 py-1.5 whitespace-nowrap text-xs text-gray-700">${vendorCell(item.vendor_name, item.vendor_status, 'max-w-[150px]')}</td>
                     <td class="px-2 py-1.5">
                       ${files.length ? `<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 max-w-[250px]">${files.map(f => `<span class="inline-flex items-center gap-1 whitespace-nowrap" title="${esc(inboxFileLabel(f.n))}：${esc(f.name)}">
                           <span class="text-[10px] px-1.5 py-0.5 rounded ${f.n === 1 ? 'bg-[#396999] text-white' : 'bg-gray-200 text-gray-700'}">${f.n === 1 ? '請求書' : f.n === 2 ? '資料①' : '資料②'}</span>
@@ -701,6 +703,7 @@ inbox.get('/:id{[0-9]+}', async (c) => {
               ${row('担当フロント', esc(item.front_name || '-'))}
               ${row('登録者', esc(item.registered_by_name || '-'))}
               ${row('登録日時', fmtJst(item.created_at))}
+              ${row('請求業者', `${vendorCell(item.vendor_name, item.vendor_status, 'max-w-full whitespace-normal')}${item.vendor_status === 'manual' ? '<span class="ml-2 text-[11px] text-gray-400">手で入力</span>' : item.vendor_status === 'ok' ? '<span class="ml-2 text-[11px] text-gray-400">請求書から読み取り</span>' : ''}`)}
               ${row('請求金額（税込）', `${yenCell(item.invoice_amount, item.amount_status)}${item.amount_status === 'manual' ? '<span class="ml-2 text-[11px] text-gray-400">手で入力</span>' : item.amount_status === 'ok' ? '<span class="ml-2 text-[11px] text-gray-400">請求書から読み取り</span>' : item.amount_status === 'failed' ? '<span class="ml-2 text-[11px] text-gray-400">読み取れませんでした</span>' : ''}`)}
               ${row('状態', `${statusLabel[item.status] || esc(item.status)}${item.status === 'applied' && item.application_id ? `　<a href="/applications/${item.application_id}" class="text-[#396999] hover:underline">${esc(item.app_number || '')}</a>` : ''}`)}
               ${row('再通知', (item.remind_count || 0) > 0 ? `${item.remind_count}回（最後：${fmtJst(item.last_reminded_at)}）` : 'なし')}
@@ -862,6 +865,14 @@ async function renderInboxForm(c: any, editId: number | null) {
               <input type="hidden" name="invoice_amount_orig" value="${editItem.invoice_amount != null ? Number(editItem.invoice_amount) : ''}">
             </div>
             <p class="text-xs text-gray-400 mt-1">${editItem.amount_status === 'manual' ? '手で入力した金額です。' : editItem.amount_status === 'ok' ? '請求書からAIが読み取った金額です。違っていたら直してください。' : editItem.amount_status === 'failed' ? '請求書から金額を読み取れませんでした。わかれば入力してください。' : '請求書から自動で読み取ります。'}空にして保存すると、もう一度読み取ります。請求書を差し替えたときも読み直します。</p>
+          </div>
+          <!-- 請求業者：請求書PDFからAIが読み取った発行元の会社名。違っていたら直す -->
+          <div>
+            <label class="block text-sm font-semibold text-gray-700 mb-1">請求業者</label>
+            <input type="text" name="vendor_name" maxlength="100" value="${escAttr(editItem.vendor_name || '')}"
+              class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#396999]" placeholder="例）〇〇設備株式会社">
+            <input type="hidden" name="vendor_name_orig" value="${escAttr(editItem.vendor_name || '')}">
+            <p class="text-xs text-gray-400 mt-1">${editItem.vendor_status === 'manual' ? '手で入力した業者名です。' : editItem.vendor_status === 'ok' ? '請求書からAIが読み取った業者名です。違っていたら直してください。' : editItem.vendor_status === 'failed' ? '請求書から業者名を読み取れませんでした。わかれば入力してください。' : '請求書から自動で読み取ります。'}請求書を差し替えたときは読み直します（手で入力した業者名はそのまま）。</p>
           </div>` : ''}
 
           <!-- 備考 -->
@@ -1185,6 +1196,9 @@ inbox.post('/:id/edit', async (c) => {
   const amtRaw = String(one(body.invoice_amount) ?? '').replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, '')
   const amtNew = amtRaw ? parseInt(amtRaw) : null
   const amtChanged = String(one(body.invoice_amount_orig) ?? '') !== String(amtNew ?? '')
+  // 請求業者：手で直した場合だけ「手で入力」にする
+  const venNew = cleanVendor(one(body.vendor_name))
+  const venChanged = (cleanVendor(one(body.vendor_name_orig)) || '') !== (venNew || '')
   const back = `/inbox/${id}/edit`
   if (!mansionId || !frontUserId) return c.redirect(back + '?error=required')
 
@@ -1216,11 +1230,17 @@ inbox.post('/:id/edit', async (c) => {
   // 外したPDFを片付ける（回覧申請などで使われていないものだけ）
   for (const f of inboxFiles(item).filter(f => removed.has(f.n))) await deleteInboxPdfIfUnused(db, c.env.R2, f.key)
 
-  // 請求金額：手で直したらそれを使う。請求書（1つ目のPDF）が変わったら読み直す
+  // 請求金額・請求業者：手で直したらそれを使う。請求書（1つ目のPDF）が変わったら読み直す
+  const pdfChanged = (finalFiles[0]?.key || null) !== (item.attachment_key || null)
+  if (venChanged) {
+    await db.prepare(`UPDATE invoice_inbox SET vendor_name = ?, vendor_status = ? WHERE id = ?`).bind(venNew, venNew ? 'manual' : null, id).run()
+  } else if (pdfChanged) {
+    await db.prepare(`UPDATE invoice_inbox SET vendor_name = NULL, vendor_status = NULL WHERE id = ? AND COALESCE(vendor_status, '') <> 'manual'`).bind(id).run()
+  }
   if (amtChanged) {
     await db.prepare(`UPDATE invoice_inbox SET invoice_amount = ?, amount_status = ? WHERE id = ?`).bind(amtNew, amtNew != null ? 'manual' : null, id).run()
     if (amtNew == null && finalFiles[0]?.key) runInBackground(c, () => readInboxAmount(c.env, id))
-  } else if ((finalFiles[0]?.key || null) !== (item.attachment_key || null)) {
+  } else if (pdfChanged) {
     await db.prepare(`UPDATE invoice_inbox SET invoice_amount = NULL, amount_status = NULL WHERE id = ?`).bind(id).run()
     runInBackground(c, () => readInboxAmount(c.env, id))
   }
