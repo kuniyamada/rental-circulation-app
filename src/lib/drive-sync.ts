@@ -223,8 +223,10 @@ export async function retryDriveUpload(
       mimeType = obj.httpMetadata?.contentType || guessMimeType(rec.file_name)
     }
 
-    const folderPath = String(rec.folder_path).split('/').filter(Boolean)
-    const drive = new DriveClient(env, { kv: opts?.kv })
+    // 個人用の自動保存は、決まったフォルダ（root_folder_id）の直下に入れる
+    const rootOverride = rec.root_folder_id ? String(rec.root_folder_id) : ''
+    const folderPath = rootOverride ? [] : String(rec.folder_path).split('/').filter(Boolean)
+    const drive = new DriveClient(rootOverride ? { ...(env as any), DRIVE_ROOT_FOLDER_ID: rootOverride } : env, { kv: opts?.kv })
     const result = await drive.saveFile({
       path: folderPath,
       name: rec.file_name,

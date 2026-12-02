@@ -195,6 +195,30 @@ export class DriveClient {
     })
   }
 
+  /** 指定フォルダに保存できるかを確かめる（個人用の自動保存の接続テスト用。マイドライブのフォルダも可） */
+  async checkFolderAccess(folderId: string): Promise<{ ok: boolean; folderName?: string; account?: string; code?: string; message?: string }> {
+    let account: string | undefined
+    try {
+      const r = await this.apiFetch(`${DRIVE_API}/about?fields=user(emailAddress)`)
+      const j = await r.json() as any
+      account = j?.user?.emailAddress
+    } catch { /* 取れなくても続ける */ }
+    try {
+      const url = `${DRIVE_API}/files/${encodeURIComponent(folderId)}?supportsAllDrives=true&fields=id,name,mimeType,trashed,capabilities(canAddChildren)`
+      const res = await this.apiFetch(url)
+      const info = await res.json() as any
+      if (info.mimeType !== 'application/vnd.google-apps.folder') return { ok: false, account, code: 'not_a_folder', message: '指定されたものはフォルダではありません' }
+      if (info.trashed) return { ok: false, account, code: 'trashed', message: 'このフォルダはゴミ箱に入っています' }
+      if (info.capabilities && info.capabilities.canAddChildren === false) {
+        return { ok: false, account, folderName: info.name, code: 'no_write', message: 'フォルダは見えますが、ファイルを入れる権限がありません（「編集者」で共有してください）' }
+      }
+      return { ok: true, account, folderName: info.name }
+    } catch (e: any) {
+      const notFound = e?.status === 404 || e?.code === 'notFound'
+      return { ok: false, account, code: e?.code || 'unknown', message: notFound ? 'フォルダが見つからないか、共有されていません' : String(e?.message || e) }
+    }
+  }
+
   /** 保存先ルートフォルダの情報を取得 (healthCheck用) */
   async healthCheck(): Promise<HealthCheckResult> {
     try {

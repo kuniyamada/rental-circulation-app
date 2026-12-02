@@ -7,6 +7,7 @@ import { Hono } from 'hono'
 import { layout } from './layout'
 import { DriveClient } from '../lib/drive-client'
 import { syncApplicationToDrive, retryDriveUpload, type SyncEnv } from '../lib/drive-sync'
+import { parseDriveFolderId, personalDriveClient, backfillPersonal, driveConfigured, personalDedupePrefix } from '../lib/personal-drive'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
 const drive = new Hono<{ Bindings: Bindings }>()
@@ -45,6 +46,23 @@ drive.get('/', async (c) => {
   `).all()
   const statCounts: Record<string, number> = { success: 0, failed: 0, pending: 0 }
   for (const s of (stats.results || []) as any[]) statCounts[s.status] = s.c
+
+  // 個人用の自動保存
+  const pRules = ((await db.prepare(`
+    SELECT r.*, u.name AS user_name, u.employee_number,
+      (SELECT COUNT(*) FROM drive_uploads d WHERE d.dedupe_key LIKE 'personal:r' || r.id || ':%' AND d.status = 'success') AS ok_n,
+      (SELECT COUNT(*) FROM drive_uploads d WHERE d.dedupe_key LIKE 'personal:r' || r.id || ':%' AND d.status = 'failed') AS ng_n
+    FROM personal_drive_rules r JOIN users u ON u.id = r.user_id ORDER BY r.id`).all()).results || []) as any[]
+  const pUsers = ((await db.prepare(`SELECT id, name, employee_number FROM users WHERE is_active = 1 ORDER BY employee_number, name`).all()).results || []) as any[]
+  const pMsg: Record<string, string> = {
+    saved: '✅ 個人用の自動保存を登録しました。「接続テスト」で保存先に書き込めるか確かめてください。',
+    updated: '✅ 保存先を変更しました。',
+    toggled: '✅ 切り替えました。',
+    deleted: '✅ 削除しました（これまでに保存したファイルはドライブに残っています）。',
+    bad_url: '⚠ フォルダのURLを読み取れませんでした。Google ドライブでフォルダを開いたときの、上のURLを貼り付けてください。',
+    bad_user: '⚠ 承認する人を選んでください。',
+  }
+  const pFlash = pMsg[c.req.query('p') || ''] || ''
 
   // Secret設定状況
   const hasSecrets = !!(c.env.GOOGLE_OAUTH_CLIENT_ID && c.env.GOOGLE_OAUTH_CLIENT_SECRET &&
@@ -101,6 +119,93 @@ drive.get('/', async (c) => {
         </div>
       </div>
     </div>
+
+    <!-- 個人用の自動保存 -->
+    <section id="personal-drive" class="bg-white rounded-xl shadow-sm border border-gray-100 p-5 mb-5">
+      <h3 class="font-semibold text-gray-800 flex items-center gap-2"><span class="text-xl">👤</span>個人用の自動保存</h3>
+      <p class="text-xs text-gray-500 mt-1 mb-3">決めた人が<strong>承認したとき</strong>に、その申請の<strong>請求書のPDFだけ</strong>を、指定したフォルダの直下に保存します（上の自動保存とは別。テスト申請は保存しません）。<br>
+        ファイル名：<span class="font-mono">物件№-マンション名-請求書①-承認日-申請番号.pdf</span>　／　保存先がマイドライブのフォルダの場合は、下の「接続テスト」に出るGoogleアカウントに「編集者」で共有してください。</p>
+      ${pFlash ? `<div class="mb-3 text-sm px-3 py-2 rounded-lg ${pFlash.startsWith('⚠') ? 'bg-amber-50 border border-amber-200 text-amber-800' : 'bg-emerald-50 border border-emerald-200 text-emerald-800'}">${escHtml(pFlash)}</div>` : ''}
+      ${pRules.length ? `
+      <div class="overflow-x-auto mb-4">
+        <table class="w-full text-sm">
+          <thead class="bg-gray-50 text-xs text-gray-500"><tr>
+            <th class="px-3 py-2 text-left">承認する人</th><th class="px-3 py-2 text-left">保存先フォルダ</th><th class="px-3 py-2 text-left">状態</th><th class="px-3 py-2 text-left">保存済み</th><th class="px-3 py-2"></th>
+          </tr></thead>
+          <tbody>
+          ${pRules.map(r => `
+            <tr class="border-t border-gray-100 align-top">
+              <td class="px-3 py-2 whitespace-nowrap font-semibold text-gray-800">${escHtml(r.user_name)}<span class="ml-1 text-xs text-gray-400">${escHtml(r.employee_number || '')}</span></td>
+              <td class="px-3 py-2 text-xs">
+                <a href="https://drive.google.com/drive/folders/${escHtml(r.folder_id)}" target="_blank" class="text-[#396999] underline">フォルダを開く ↗</a>
+                <div class="text-gray-400 font-mono truncate max-w-[260px]" title="${escHtml(r.folder_id)}">${escHtml(r.folder_id)}</div>
+                <div id="pTest${r.id}" class="mt-1"></div>
+                <form method="POST" action="/admin/drive/personal/${r.id}/folder" class="mt-1 flex gap-1">
+                  <input name="folder_url" placeholder="新しいフォルダのURLに変える" class="flex-1 min-w-[200px] px-2 py-1 border border-gray-300 rounded text-xs">
+                  <button class="text-xs px-2 py-1 border border-gray-300 rounded hover:bg-gray-50 whitespace-nowrap">変更</button>
+                </form>
+              </td>
+              <td class="px-3 py-2 whitespace-nowrap">${r.enabled ? '<span class="text-xs font-semibold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">保存する</span>' : '<span class="text-xs font-semibold bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">止めている</span>'}</td>
+              <td class="px-3 py-2 text-xs whitespace-nowrap">✅ ${Number(r.ok_n || 0)}件${Number(r.ng_n || 0) ? `<span class="ml-1 text-red-600">❌ ${Number(r.ng_n)}件</span>` : ''}</td>
+              <td class="px-3 py-2 text-right">
+                <div class="flex flex-wrap gap-1 justify-end">
+                  <button type="button" onclick="pTest(${r.id})" class="text-xs bg-[#396999] hover:bg-[#2E5580] text-white px-2 py-1 rounded whitespace-nowrap">🔌 接続テスト</button>
+                  <button type="button" onclick="pBackfill(${r.id}, this)" class="text-xs bg-orange-500 hover:bg-orange-600 text-white px-2 py-1 rounded whitespace-nowrap" title="この人がこれまでに承認した申請の請求書PDFを、まとめて保存します（保存済みのものは飛ばします）">📂 これまでの分を保存</button>
+                  <form method="POST" action="/admin/drive/personal/${r.id}/toggle"><button class="text-xs border border-gray-300 hover:bg-gray-50 px-2 py-1 rounded whitespace-nowrap">${r.enabled ? '⏸ 止める' : '▶ 再開'}</button></form>
+                  <form method="POST" action="/admin/drive/personal/${r.id}/delete" onsubmit="return confirm('この個人用の自動保存を削除しますか？\\n（これまでに保存したファイルはドライブに残ります）')"><button class="text-xs border border-red-300 text-red-600 hover:bg-red-50 px-2 py-1 rounded whitespace-nowrap">削除</button></form>
+                </div>
+                <div id="pBf${r.id}" class="text-xs text-gray-600 mt-1"></div>
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>` : '<p class="text-sm text-gray-400 mb-3">まだ登録はありません。</p>'}
+      <form method="POST" action="/admin/drive/personal" class="flex flex-wrap items-end gap-2 bg-gray-50 border border-gray-200 rounded-lg p-3">
+        <div>
+          <label class="block text-xs text-gray-500 mb-1">承認する人</label>
+          <select name="user_id" required class="px-2 py-1.5 border border-gray-300 rounded text-sm bg-white">
+            <option value="">選んでください</option>
+            ${pUsers.map(u => `<option value="${u.id}">${escHtml(u.employee_number || '')} ${escHtml(u.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="flex-1 min-w-[260px]">
+          <label class="block text-xs text-gray-500 mb-1">保存先フォルダのURL</label>
+          <input name="folder_url" required placeholder="https://drive.google.com/drive/folders/..." class="w-full px-2 py-1.5 border border-gray-300 rounded text-sm">
+        </div>
+        <button class="bg-[#396999] hover:bg-[#2E5580] text-white text-sm font-semibold px-4 py-1.5 rounded-lg">＋ 登録</button>
+      </form>
+      <script>
+        async function pTest(id) {
+          var box = document.getElementById('pTest' + id)
+          box.innerHTML = '<span class="text-gray-500">確かめています…</span>'
+          try {
+            var r = await fetch('/admin/drive/personal/' + id + '/test', { method: 'POST', headers: { Accept: 'application/json' } })
+            var j = await r.json()
+            var who = j.account ? '（書き込むアカウント：' + j.account + '）' : ''
+            box.innerHTML = j.ok
+              ? '<span class="text-emerald-700 font-semibold">✅ 保存できます：「' + (j.folderName || '') + '」</span><div class="text-gray-500">' + who + '</div>'
+              : '<span class="text-red-600 font-semibold">❌ ' + (j.message || '保存できません') + '</span><div class="text-gray-500">' + who + (j.account ? ' このアカウントにフォルダを「編集者」で共有してください。' : '') + '</div>'
+          } catch (e) { box.innerHTML = '<span class="text-red-600">❌ 確かめられませんでした</span>' }
+        }
+        async function pBackfill(id, btn) {
+          if (!confirm('この人がこれまでに承認した申請の請求書PDFを、まとめて保存します。\\n（保存済みのものは飛ばします）よろしいですか？')) return
+          var box = document.getElementById('pBf' + id)
+          btn.disabled = true; btn.classList.add('opacity-60')
+          var ok = 0, ng = 0
+          try {
+            for (var i = 0; i < 100; i++) {
+              box.textContent = '保存しています…（成功 ' + ok + ' 件・失敗 ' + ng + ' 件）'
+              var r = await fetch('/admin/drive/personal/' + id + '/backfill', { method: 'POST', headers: { Accept: 'application/json' } })
+              var j = await r.json()
+              if (!j.ok) { box.textContent = '❌ ' + (j.error || '保存できませんでした'); break }
+              ok += j.success; ng += j.failed
+              if (j.left <= 0 || j.done === 0) { box.textContent = '✅ 終わりました（成功 ' + ok + ' 件・失敗 ' + ng + ' 件）'; break }
+            }
+          } catch (e) { box.textContent = '❌ 途中で止まりました。もう一度押すと続きから保存します' }
+          btn.disabled = false; btn.classList.remove('opacity-60')
+        }
+      </script>
+    </section>
 
     <!-- 一覧 -->
     <div class="bg-white rounded-xl shadow-sm border border-gray-100">
@@ -249,6 +354,65 @@ drive.post('/sync-app/:appId', async (c) => {
   try {
     const result = await syncApplicationToDrive(c.env as SyncEnv, appId)
     return c.json({ ok: true, ...result })
+  } catch (e: any) {
+    return c.json({ ok: false, error: String(e?.message || e) })
+  }
+})
+
+// ============================================================
+// 個人用の自動保存
+// ============================================================
+drive.post('/personal', async (c) => {
+  const body = await c.req.parseBody() as any
+  const userId = parseInt(String(body.user_id || '')) || 0
+  const folderId = parseDriveFolderId(body.folder_url)
+  if (!userId) return c.redirect('/admin/drive?p=bad_user#personal-drive')
+  if (!folderId) return c.redirect('/admin/drive?p=bad_url#personal-drive')
+  await c.env.DB.prepare(`INSERT INTO personal_drive_rules (user_id, folder_id, folder_url) VALUES (?, ?, ?)`)
+    .bind(userId, folderId, String(body.folder_url || '').trim().slice(0, 500)).run()
+  return c.redirect('/admin/drive?p=saved#personal-drive')
+})
+drive.post('/personal/:id/folder', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  const body = await c.req.parseBody() as any
+  const folderId = parseDriveFolderId(body.folder_url)
+  if (!folderId) return c.redirect('/admin/drive?p=bad_url#personal-drive')
+  await c.env.DB.prepare(`UPDATE personal_drive_rules SET folder_id = ?, folder_url = ?, updated_at = datetime('now') WHERE id = ?`)
+    .bind(folderId, String(body.folder_url || '').trim().slice(0, 500), id).run()
+  // まだ保存できていない記録は、新しい保存先へ入れ直せるようにする
+  await c.env.DB.prepare(`UPDATE drive_uploads SET root_folder_id = ? WHERE dedupe_key LIKE ? AND status <> 'success'`)
+    .bind(folderId, personalDedupePrefix(id) + '%').run()
+  return c.redirect('/admin/drive?p=updated#personal-drive')
+})
+drive.post('/personal/:id/toggle', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  await c.env.DB.prepare(`UPDATE personal_drive_rules SET enabled = 1 - enabled, updated_at = datetime('now') WHERE id = ?`).bind(id).run()
+  return c.redirect('/admin/drive?p=toggled#personal-drive')
+})
+drive.post('/personal/:id/delete', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  await c.env.DB.prepare(`DELETE FROM personal_drive_rules WHERE id = ?`).bind(id).run()
+  return c.redirect('/admin/drive?p=deleted#personal-drive')
+})
+drive.post('/personal/:id/test', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  const rule = await c.env.DB.prepare(`SELECT * FROM personal_drive_rules WHERE id = ?`).bind(id).first() as any
+  if (!rule) return c.json({ ok: false, message: '登録が見つかりません' })
+  if (!driveConfigured(c.env)) return c.json({ ok: false, message: 'Google ドライブの連携が設定されていません' })
+  try {
+    return c.json(await personalDriveClient(c.env, rule.folder_id).checkFolderAccess(rule.folder_id))
+  } catch (e: any) {
+    return c.json({ ok: false, message: String(e?.message || e) })
+  }
+})
+drive.post('/personal/:id/backfill', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  const rule = await c.env.DB.prepare(`SELECT r.*, u.name AS user_name FROM personal_drive_rules r JOIN users u ON u.id = r.user_id WHERE r.id = ?`).bind(id).first() as any
+  if (!rule) return c.json({ ok: false, error: '登録が見つかりません' })
+  if (!driveConfigured(c.env)) return c.json({ ok: false, error: 'Google ドライブの連携が設定されていません' })
+  try {
+    const r = await backfillPersonal(c.env as SyncEnv, rule, 3)
+    return c.json({ ok: true, ...r })
   } catch (e: any) {
     return c.json({ ok: false, error: String(e?.message || e) })
   }

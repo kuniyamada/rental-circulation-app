@@ -6,6 +6,7 @@ import { logNotify } from '../lib/notify-log'
 import { jst, jstToday } from '../lib/notify-log'
 import { sendLineWorksMessage, buildLineWorksMessage, rowToConfig, type LineWorksConfigRow } from '../lib/lineworks'
 import { syncApplicationToDrive, type SyncEnv } from '../lib/drive-sync'
+import { runPersonalOnApprove } from '../lib/personal-drive'
 import { budgetConfigured } from '../lib/budget'
 import { maybeSyncAssignees } from '../lib/assignee-sync'
 import { registerEstimate } from '../lib/estimate-ledger'
@@ -4816,6 +4817,13 @@ applications.post('/:id/review/:stepId', async (c) => {
           isTest: isTestApp
         })
       })
+    }
+
+    // === 個人用の自動保存: 承認した人に「個人用の自動保存」が設定されていれば、請求書PDFをその人のフォルダへ保存 ===
+    {
+      const approverUid = Number(user.uid)
+      const appIdForPersonal = Number(id)
+      runInBackground(c, () => runPersonalOnApprove(c.env as SyncEnv, approverUid, appIdForPersonal))
     }
 
     // === Google Drive 自動保存: 業務管理課(Step2)承認時に全添付ファイルを共有ドライブへ保存 ===
