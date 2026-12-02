@@ -607,7 +607,7 @@ app.get('/', async (c) => {
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">申請番号</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">マンション名</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">支払先</th>
-                      <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">金額</th>
+                      <th class="px-4 py-3 text-right text-xs font-semibold text-gray-500 whitespace-nowrap">請求金額</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">状態</th>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">申請日</th>
                     </tr>
@@ -618,7 +618,7 @@ app.get('/', async (c) => {
                         <td class="px-4 py-3 text-gray-500 text-xs">${app.application_number}${app.resubmit_count > 0 && app.returned_reason ? `<span class="ml-1 bg-orange-100 text-orange-700 text-xs px-1.5 rounded">差し戻し再申請</span>` : app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出</span>` : ''}</td>
                         <td class="px-4 py-3 font-medium text-gray-800">${app.mansion_name || app.title}</td>
                         <td class="px-4 py-3">${app.payment_target === 'kumiai' ? '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full">管理組合</span>' : app.td_type === 'motouke' ? '<span class="bg-[#D5E5F2] text-[#2E5580] text-xs px-2 py-0.5 rounded-full">会社(TD/元請)</span>' : '<span class="bg-[#D5E5F2] text-[#2E5580] text-xs px-2 py-0.5 rounded-full">会社(TD)</span>'}</td>
-                        <td class="px-4 py-3 text-gray-700">${Number(app.budget_amount).toLocaleString()}円</td>
+                        <td class="px-4 py-3 text-right text-gray-800 whitespace-nowrap">${yenCell(app.invoice_amount, app.amount_status)}</td>
                         <td class="px-4 py-3">${motoukeStatusBadge(app)}</td>
                         <td class="px-4 py-3 text-gray-400 text-xs">${jst(app.created_at, 10)}</td>
                       </tr>
