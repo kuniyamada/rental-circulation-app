@@ -117,6 +117,12 @@ const DASH_STEP_COLOR: Record<number, string> = {
   2: 'bg-emerald-50 border-emerald-300 text-emerald-800',
   3: 'bg-pink-50 border-pink-300 text-pink-800',
 }
+// 支払先の札（申請一覧と同じ色。元請は会社(TD)と分けて表示）
+function dashPay(app: any): string {
+  if (app.payment_target === 'kumiai') return '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full whitespace-nowrap">管理組合</span>'
+  if (app.td_type === 'motouke') return '<span class="bg-amber-100 text-amber-800 text-xs px-2 py-0.5 rounded-full whitespace-nowrap">元請</span>'
+  return '<span class="bg-[#D5E5F2] text-[#2E5580] text-xs px-2 py-0.5 rounded-full whitespace-nowrap">会社(TD)</span>'
+}
 function dashStep(n: any): string {
   const k = Number(n)
   return `<span class="inline-block text-xs font-bold px-1.5 py-0.5 rounded border ${DASH_STEP_COLOR[k] || DASH_STEP_COLOR[1]}">${DASH_STEP[k] || ('段階' + k)}</span>`
@@ -400,11 +406,12 @@ app.get('/', async (c) => {
             `<span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
              <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
              <span class="bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>`,
-            dashTable(['物件番号', 'マンション名', '申請者', '段階', '申請日', ''],
+            dashTable(['物件番号', 'マンション名', '申請者', '支払先', '段階', '申請日', ''],
               (pendingReviews.results as any[]).map((app: any) => dashRow(`/applications/${app.id}/review/${app.step_id}`, [
                 `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
                 `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}${app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出${app.resubmit_count}回</span>` : ''}</td>`,
                 `<td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${dashEsc(app.applicant_name || '-')}</td>`,
+                `<td class="px-3 py-1.5 whitespace-nowrap">${dashPay(app)}</td>`,
                 `<td class="px-3 py-1.5 whitespace-nowrap">${dashStep(app.step_number)}</td>`,
                 `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.created_at, 10)}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/review/${app.step_id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">確認する</a></td>`,
