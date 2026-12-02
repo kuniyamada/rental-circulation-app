@@ -10,6 +10,7 @@ import { budgetConfigured } from '../lib/budget'
 import { maybeSyncAssignees } from '../lib/assignee-sync'
 import { registerEstimate } from '../lib/estimate-ledger'
 import { deleteTestApplication } from '../lib/app-delete'
+import { ocrConfigured, ocrAmount, readAppAmount, catchUpInBackground, yenCell } from '../lib/invoice-amount'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
 const applications = new Hono<{ Bindings: Bindings }>()
@@ -289,6 +290,7 @@ applications.get('/', async (c) => {
   if (!user) return c.redirect('/login')
 
   const db = c.env.DB
+  catchUpInBackground(c)
   const q = c.req.query('q') || ''
   let status = c.req.query('status') || ''
   // 会計担当（＝その申請の最後に確認した人）で絞り込み。
@@ -508,13 +510,14 @@ applications.get('/', async (c) => {
               <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">マンション名</th>
               <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">申請者</th>
               <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">支払先</th>
+              <th class="px-3 py-2 text-right text-xs font-semibold text-gray-500 whitespace-nowrap">請求金額</th>
               <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">進捗 <span class="font-normal text-gray-400">（✓確認済 → ⏳確認待ち（枠付き） → ○まだ先）</span></th>
               <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500">申請日</th>
               <th class="px-4 py-3"></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-50">
-            ${apps.results.length === 0 ? `<tr><td colspan="7" class="px-4 py-8 text-center text-gray-400">該当する申請はありません</td></tr>` :
+            ${apps.results.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text-gray-400">該当する申請はありません</td></tr>` :
               (apps.results as any[]).map((app, idx, arr) => {
                 const isDone = (x: any) => x.status === 'completed' || x.status === 'withdrawn'
                   || ((x.status === 'returned' || x.status === 'rejected') && (x.successor_count || 0) > 0)
@@ -523,11 +526,11 @@ applications.get('/', async (c) => {
                 const g = group(app)
                 const changed = idx === 0 || group(arr[idx - 1]) !== g
                 const divider = !changed ? ''
-                  : g === 0 ? `<tr class="bg-emerald-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-emerald-800">▼ 自分の確認待ちの申請</td></tr>`
+                  : g === 0 ? `<tr class="bg-emerald-50"><td colspan="8" class="px-3 py-1 text-xs font-semibold text-emerald-800">▼ 自分の確認待ちの申請</td></tr>`
                   : idx === 0 ? ''
-                  : g === 1 ? `<tr class="bg-gray-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-600">▼ ここから下はほかの人の確認待ち・フロント対応待ちの申請</td></tr>`
-                  : g === 2 ? `<tr class="bg-blue-50"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-[#2E5580]">▼ ここから下は自分の確認は済んだ申請（まだ回覧中）</td></tr>`
-                  : `<tr class="bg-gray-100"><td colspan="7" class="px-3 py-1 text-xs font-semibold text-gray-500">▼ ここから下は完了・取り下げ・再申請済の申請</td></tr>`
+                  : g === 1 ? `<tr class="bg-gray-50"><td colspan="8" class="px-3 py-1 text-xs font-semibold text-gray-600">▼ ここから下はほかの人の確認待ち・フロント対応待ちの申請</td></tr>`
+                  : g === 2 ? `<tr class="bg-blue-50"><td colspan="8" class="px-3 py-1 text-xs font-semibold text-[#2E5580]">▼ ここから下は自分の確認は済んだ申請（まだ回覧中）</td></tr>`
+                  : `<tr class="bg-gray-100"><td colspan="8" class="px-3 py-1 text-xs font-semibold text-gray-500">▼ ここから下は完了・取り下げ・再申請済の申請</td></tr>`
                 const motoukeAbadge = (app.payment_target === 'td' && app.td_type === 'motouke') ? '<span class="ml-1 bg-amber-100 text-amber-700 text-xs px-1.5 rounded" title="元請セット申請A">🔗A</span>' : ''
                 const motoukeBbadge = app.original_application_id ? '<span class="ml-1 bg-emerald-100 text-emerald-700 text-xs px-1.5 rounded" title="元請セット申請B（後続）">🔗B</span>' : ''
                 const resubmitBadge = app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出</span>` : ''
@@ -557,6 +560,7 @@ applications.get('/', async (c) => {
                   <td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${app.mansion_name || app.title}</td>
                   <td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${app.applicant_name}</td>
                   <td class="px-3 py-1.5 whitespace-nowrap">${app.payment_target === 'kumiai' ? '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full">管理組合</span>' : app.td_type === 'motouke' ? '<span class="bg-amber-100 text-amber-800 text-xs px-2 py-0.5 rounded-full">元請</span>' : '<span class="bg-[#D5E5F2] text-[#2E5580] text-xs px-2 py-0.5 rounded-full">会社(TD)</span>'}</td>
+                  <td class="px-3 py-1.5 text-right whitespace-nowrap text-gray-800">${yenCell(app.invoice_amount, app.amount_status)}</td>
                   <td class="px-3 py-1.5">${progressCell(app, stepsByApp[app.id] || [], hasSuccessor)}</td>
                   <td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.created_at, 10)}</td>
                   <td class="px-3 py-1.5">
@@ -1177,6 +1181,69 @@ applications.get('/new', async (c) => {
               ＋ 請求書を追加
             </button>
           </div>
+
+          ${(() => {
+            // 請求金額（税込）：受付から→受付で読んだ金額、再申請→元申請の金額、それ以外は請求書①を選ぶとAIが読み取る
+            const initAmt = inboxData ? inboxData.invoice_amount : resubmitSource ? resubmitSource.invoice_amount : null
+            const initSt = inboxData ? inboxData.amount_status : resubmitSource ? resubmitSource.amount_status : null
+            const fmt = (v: any) => v != null && v !== '' ? Number(v).toLocaleString() : ''
+            const hint = initAmt != null
+              ? (initSt === 'manual' ? '入力済みの金額です。違っていたら直してください。' : '請求書からAIが読み取った金額です。違っていたら直してください。')
+              : (inboxData && inboxData.amount_status === 'reading') ? '請求書から読み取り中です。空のまま申請しても、あとで自動で入ります。'
+              : ocrConfigured(c.env) ? '請求書①を選ぶと、AIが自動で読み取ります。空のまま申請しても、あとで自動で入ります。'
+              : 'わかれば入力してください（空でも申請できます）。'
+            return `
+          <div id="invoiceAmountBox">
+            <label class="block text-sm font-semibold text-gray-700 mb-1.5">請求金額 <span class="text-xs font-bold text-gray-500 ml-1">（税込）</span></label>
+            <div class="flex items-center gap-2">
+              <div class="relative w-56">
+                <input type="text" name="invoice_amount" id="invoiceAmountInput" inputmode="numeric" value="${fmt(initAmt)}"
+                  class="w-full px-3 py-2.5 pr-8 text-right border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#396999] outline-none" placeholder="例）33,000">
+                <span class="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">円</span>
+              </div>
+              <span id="invoiceAmountStatus" class="text-xs text-gray-500"></span>
+            </div>
+            <input type="hidden" name="invoice_amount_ai" id="invoiceAmountAi" value="${initAmt != null && initSt !== 'manual' ? Number(initAmt) : ''}">
+            <p id="invoiceAmountHint" class="text-xs text-gray-400 mt-1">${hint}</p>
+          </div>
+          <script>
+            (function () {
+              var input = document.getElementById('invoiceAmountInput')
+              var ai = document.getElementById('invoiceAmountAi')
+              var st = document.getElementById('invoiceAmountStatus')
+              var OCR_ON = ${ocrConfigured(c.env) ? 'true' : 'false'}
+              var touched = false
+              function digits(v) { return String(v || '').replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0) }).replace(/[^0-9]/g, '') }
+              function fmt(v) { var d = digits(v); return d ? Number(d).toLocaleString() : '' }
+              input.addEventListener('input', function () { touched = true; var pos = input.value.length; input.value = fmt(input.value) })
+              // 請求書①を選んだら読み取る（手で入れた金額は上書きしない）
+              document.addEventListener('change', function (e) {
+                var t = e.target
+                if (!OCR_ON || !t || t.id !== 'invoice1Input' || !t.files || !t.files[0]) return
+                if (touched && digits(input.value)) return
+                var f = t.files[0]
+                if (!/\.(pdf|jpe?g|png|webp)$/i.test(f.name || '')) return
+                st.textContent = '🤖 AIが読み取っています…'
+                st.className = 'text-xs text-[#396999] font-semibold'
+                var fd = new FormData(); fd.append('file', f)
+                fetch('/applications/ocr-amount', { method: 'POST', body: fd, credentials: 'same-origin' })
+                  .then(function (r) { return r.json() })
+                  .then(function (j) {
+                    if (touched && digits(input.value)) { st.textContent = ''; return }
+                    if (j && j.amount > 0) {
+                      input.value = Number(j.amount).toLocaleString(); ai.value = String(j.amount)
+                      st.textContent = '✓ 請求書から読み取りました。違っていたら直してください'
+                      st.className = 'text-xs text-emerald-700'
+                    } else {
+                      st.textContent = '金額を読み取れませんでした。わかれば入力してください（空でも申請できます）'
+                      st.className = 'text-xs text-amber-700'
+                    }
+                  })
+                  .catch(function () { st.textContent = '読み取りに失敗しました。わかれば入力してください（空でも申請できます）'; st.className = 'text-xs text-amber-700' })
+              })
+            })()
+          </script>`
+          })()}
 
           <!-- 支払先（プルダウン 3択：管理組合 / 会社(TD)委託内 / 会社(TD)元請） -->
           <!--
@@ -2510,6 +2577,31 @@ applications.get('/new', async (c) => {
 })
 
 // 申請保存（Step2→3はStep1送信後にconfirmページ表示）
+// 請求書①を選んだときの金額読み取り（申請画面から呼ぶ。合言葉はサーバー側だけで使う）
+applications.post('/ocr-amount', async (c) => {
+  const cookie = c.req.header('Cookie')
+  const user = await getSessionUser(c.env.DB, getSessionIdFromCookie(cookie))
+  if (!user) return c.json({ amount: null, error: 'ログインしてください' }, 401)
+  if (!ocrConfigured(c.env)) return c.json({ amount: null, error: '読み取りの設定がありません' })
+  const body = await c.req.parseBody() as any
+  const f = body.file
+  if (!f || typeof f !== 'object' || !f.size) return c.json({ amount: null, error: 'ファイルがありません' }, 400)
+  if (f.size > 20 * 1024 * 1024) return c.json({ amount: null, error: '20MBまでです' }, 400)
+  const r = await ocrAmount(c.env, await f.arrayBuffer(), f.name || 'invoice.pdf', f.type)
+  return c.json({ amount: r.amount, error: r.error || null })
+})
+
+// 画面から送られた請求金額を、保存する値と種類（ok=AIが読んだまま / manual=手で入力）にする
+function amountFromBody(body: any): { amount: number | null; status: string | null } {
+  const one = (v: any) => Array.isArray(v) ? v[0] : v
+  const d = String(one(body.invoice_amount) ?? '').replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, '')
+  if (!d) return { amount: null, status: null }
+  const n = parseInt(d)
+  if (!(n > 0)) return { amount: null, status: null }
+  const ai = String(one(body.invoice_amount_ai) ?? '').replace(/[^0-9]/g, '')
+  return { amount: n, status: ai && parseInt(ai) === n ? 'ok' : 'manual' }
+}
+
 applications.post('/', async (c) => {
   const cookie = c.req.header('Cookie')
   const sessionId = getSessionIdFromCookie(cookie)
@@ -2719,6 +2811,23 @@ applications.post('/', async (c) => {
     await db.prepare(
       'INSERT INTO attachments (application_id, file_type, file_name, file_key) VALUES (?, ?, ?, ?)'
     ).bind(appId, fk, fileNames[fk], key).run()
+  }
+
+  // 請求金額（税込）：画面の値を保存。空なら、受付で読み取り中ならそれを待ち、そうでなければ請求書①を裏で読む
+  {
+    const amt = amountFromBody(body)
+    if (amt.amount != null) {
+      await db.prepare('UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ?').bind(amt.amount, amt.status, appId).run()
+    } else if (fromMotoukeId && motoukeSource?.kumiai_amount) {
+      await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = 'manual' WHERE id = ?`).bind(motoukeSource.kumiai_amount, appId).run()
+    } else {
+      const inboxAmt = inboxIdForFiles ? await db.prepare('SELECT invoice_amount, amount_status FROM invoice_inbox WHERE id = ?').bind(inboxIdForFiles).first() as any : null
+      if (inboxAmt?.invoice_amount != null) {
+        await db.prepare('UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ?').bind(inboxAmt.invoice_amount, inboxAmt.amount_status || 'ok', appId).run()
+      } else if (inboxAmt?.amount_status !== 'reading') {
+        runInBackground(c, () => readAppAmount(c.env, Number(appId)))
+      }
+    }
   }
 
   // 回覧ステップ作成（フォームの選択値を優先）
@@ -3243,6 +3352,7 @@ applications.get('/:id', async (c) => {
           <div><span class="text-gray-400">申請者</span><p class="font-medium mt-0.5">${app.applicant_name}</p></div>
           <div><span class="text-gray-400">回覧開始日</span><p class="font-medium mt-0.5">${app.circulation_start_date}</p></div>
           <div><span class="text-gray-400">支払先</span><p class="font-medium mt-0.5">${paymentLabel(app.payment_target, app.td_type)}</p></div>
+          <div><span class="text-gray-400">請求金額（税込）</span><p class="font-medium mt-0.5">${yenCell(app.invoice_amount, app.amount_status)}${app.amount_status === 'ok' ? '<span class="ml-1 text-[11px] text-gray-400">請求書から読み取り</span>' : ''}</p></div>
           ${app.account_item ? `<div><span class="text-gray-400">勘定科目</span><p class="font-medium mt-0.5">${app.account_item}</p></div>` : ''}
           ${(() => {
             // 手数料の表示: 三択(円/％/なし)を判定して1つだけ表示
@@ -3610,6 +3720,7 @@ applications.get('/:id/review/:stepId', async (c) => {
         <div class="grid grid-cols-2 gap-3 text-sm">
           <div><span class="text-gray-400">申請者</span><p class="font-medium">${app.applicant_name}</p></div>
           <div><span class="text-gray-400">支払先</span><p class="font-medium">${paymentLabel(app.payment_target, app.td_type)}</p></div>
+          <div><span class="text-gray-400">請求金額（税込）</span><p class="font-medium">${yenCell(app.invoice_amount, app.amount_status)}${app.amount_status === 'ok' ? '<span class="ml-1 text-[11px] text-gray-400">請求書から読み取り</span>' : ''}</p></div>
           ${app.account_item ? `<div><span class="text-gray-400">勘定科目</span><p class="font-medium">${app.account_item}</p></div>` : ''}
           ${(() => {
             if (app.fee_type === 'regulation') {
@@ -4423,6 +4534,12 @@ applications.post('/:id/motouke-b/confirm', async (c) => {
   ).run()
 
   const appId = result.meta.last_row_id as number
+  // 請求金額：管理組合宛の請求金額を使う（無ければ請求書を裏で読む）
+  if (sourceApp.kumiai_amount) {
+    await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = 'manual' WHERE id = ?`).bind(sourceApp.kumiai_amount, appId).run()
+  } else {
+    runInBackground(c, () => readAppAmount(c.env, appId))
+  }
 
   // 添付ファイル: 管理組合宛請求書PDFを invoice1 として引き継ぐ（同じR2キーを参照）
   await db.prepare(
@@ -4876,6 +4993,16 @@ applications.post('/:id/resubmit', async (c) => {
       await db.prepare(
         'INSERT INTO attachments (application_id, file_type, file_name, file_key) VALUES (?, ?, ?, ?)'
       ).bind(newId, att.file_type, att.file_name, att.file_key).run()
+    }
+  }
+
+  // 請求金額（税込）：画面の値を保存。空なら請求書①を裏で読む
+  {
+    const amt = amountFromBody(body)
+    if (amt.amount != null) {
+      await db.prepare('UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ?').bind(amt.amount, amt.status, newId).run()
+    } else {
+      runInBackground(c, () => readAppAmount(c.env, newId))
     }
   }
 

@@ -10,6 +10,7 @@ import admin from './routes/admin'
 import inbox from './routes/inbox'
 import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn, reviewReturnScript } from './routes/layout'
 import { findBudget, openBudgetFile, BudgetError } from './lib/budget'
+import { yenCell, catchUpInBackground } from './lib/invoice-amount'
 
 type Bindings = {
   DB: D1Database
@@ -264,6 +265,9 @@ app.get('/', async (c) => {
     ORDER BY a.updated_at DESC
   `).bind(user.uid).all()
 
+  // 今動いている分の請求金額を、裏で少しずつ読み取る（設定が無ければ何もしない）
+  catchUpInBackground(c)
+
   // 業務管理課・管理者向け：未申請の受付一覧
   const pendingInbox = (user.role === 'operations' || user.is_admin)
     ? await db.prepare(`
@@ -407,12 +411,13 @@ app.get('/', async (c) => {
             `<span class="w-3 h-3 bg-orange-400 rounded-full animate-pulse"></span>
              <h2 class="text-lg font-semibold text-gray-800">承認待ち案件</h2>
              <span class="bg-orange-100 text-orange-600 text-xs font-semibold px-2 py-1 rounded-full">${pendingReviews.results.length}件</span>`,
-            dashTable(['物件番号', 'マンション名', '申請者', '支払先', '段階', '申請日', ''],
+            dashTable(['物件番号', 'マンション名', '申請者', '支払先', '<span class="block text-right">請求金額</span>', '段階', '申請日', ''],
               (pendingReviews.results as any[]).map((app: any) => dashRow(`/applications/${app.id}/review/${app.step_id}`, [
                 `<td class="px-3 py-1.5 font-semibold text-gray-700 whitespace-nowrap" title="申請番号：${dashEsc(app.application_number)}">${no3(app.mansion_number)}</td>`,
                 `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}${app.resubmit_count > 0 ? `<span class="ml-1 bg-purple-100 text-purple-600 text-xs px-1.5 rounded">再提出${app.resubmit_count}回</span>` : ''}</td>`,
                 `<td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${dashEsc(app.applicant_name || '-')}</td>`,
                 `<td class="px-3 py-1.5 whitespace-nowrap">${dashPay(app)}</td>`,
+                `<td class="px-3 py-1.5 whitespace-nowrap text-right text-gray-800">${yenCell(app.invoice_amount, app.amount_status)}</td>`,
                 `<td class="px-3 py-1.5 whitespace-nowrap">${dashStep(app.step_number)}</td>`,
                 `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.created_at, 10)}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/review/${app.step_id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">確認する</a></td>`,
@@ -464,6 +469,7 @@ app.get('/', async (c) => {
                   <tr>
                     <th class="px-3 py-1.5 text-left font-semibold">マンション</th>
                     <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">担当</th>
+                    <th class="px-3 py-1.5 text-right font-semibold whitespace-nowrap">請求金額</th>
                     <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">登録日</th>
                     <th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">再通知</th>
                     <th class="px-3 py-1.5"></th>
@@ -474,6 +480,7 @@ app.get('/', async (c) => {
                   <tr class="hover:bg-yellow-50/60">
                     <td class="px-3 py-1.5 font-semibold text-gray-800">${item.mansion_name || '-'}</td>
                     <td class="px-3 py-1.5 text-gray-600 whitespace-nowrap">${item.front_name || '-'}</td>
+                    <td class="px-3 py-1.5 text-right text-gray-800 whitespace-nowrap">${yenCell(item.invoice_amount, item.amount_status)}</td>
                     <td class="px-3 py-1.5 text-gray-500 text-xs whitespace-nowrap">${jst(item.created_at, 10) || '-'}</td>
                     <td class="px-3 py-1.5 text-xs whitespace-nowrap">${item.remind_count > 0 ? `<span class="text-orange-600">${item.remind_count}回送信済</span>` : '<span class="text-gray-400">未送信</span>'}</td>
                     <td class="px-3 py-1 text-right">

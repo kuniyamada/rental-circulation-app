@@ -1,0 +1,133 @@
+// 請求金額（税込）の読み取り
+//   外部の「請求書 金額読み取りAPI（invoice-ocr-api）」をサーバー側から呼ぶ（合言葉は画面に出さない）
+//   設定（Cloudflare Pages の環境変数・シークレット）
+//     OCR_API_URL … 例 https://invoice-ocr-api.xxxx.workers.dev （/extract は付けても付けなくてもよい）
+//     OCR_TOKEN   … 合言葉
+//   どちらかが無いときは何もしない（金額は「－」のまま）
+//
+//   amount_status: NULL=まだ読んでいない / reading=読み取り中 / ok=読み取り済 / failed=読み取れなかった / manual=手で入力
+
+export function ocrConfigured(env: any): boolean {
+  return !!(env && env.OCR_API_URL && env.OCR_TOKEN)
+}
+
+function ocrEndpoint(env: any): string {
+  const base = String(env.OCR_API_URL || '').trim().replace(/\/+$/, '')
+  return /\/extract$/.test(base) ? base : base + '/extract'
+}
+
+function mimeOf(name: string, given?: string): string {
+  const ext = (String(name || '').split('.').pop() || '').toLowerCase()
+  if (ext === 'pdf') return 'application/pdf'
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
+  if (ext === 'png') return 'image/png'
+  if (ext === 'webp') return 'image/webp'
+  return given || 'application/pdf'
+}
+
+export function readableFile(name: string): boolean {
+  return /\.(pdf|jpe?g|png|webp)$/i.test(String(name || ''))
+}
+
+// ファイルの中身を読み取りAPIに送って、金額（税込）を返す。読めなかったら amount=null
+export async function ocrAmount(env: any, data: ArrayBuffer, name: string, type?: string): Promise<{ amount: number | null; error?: string }> {
+  if (!ocrConfigured(env)) return { amount: null, error: '読み取りの設定がありません' }
+  if (!readableFile(name)) return { amount: null, error: 'PDF・画像以外は読み取れません' }
+  try {
+    const form = new FormData()
+    form.append('file', new Blob([data], { type: mimeOf(name, type) }), name || 'invoice.pdf')
+    const res = await fetch(ocrEndpoint(env), { method: 'POST', headers: { 'X-OCR-Token': String(env.OCR_TOKEN) }, body: form })
+    const text = await res.text()
+    let j: any = {}
+    try { j = JSON.parse(text) } catch { /* 下で扱う */ }
+    if (!res.ok) return { amount: null, error: String(j?.error || `読み取りAPIエラー（${res.status}）`).slice(0, 200) }
+    const n = Math.round(Number(j?.amount))
+    if (!Number.isFinite(n) || n <= 0) return { amount: null, error: '金額を読み取れませんでした' }
+    return { amount: n }
+  } catch (e: any) {
+    return { amount: null, error: String(e?.message || e).slice(0, 200) }
+  }
+}
+
+// R2 のファイルを読み取る
+async function ocrR2(env: any, key: string, name: string): Promise<{ amount: number | null; error?: string }> {
+  const obj = await env.R2.get(key)
+  if (!obj) return { amount: null, error: 'ファイルが見つかりません' }
+  return ocrAmount(env, await obj.arrayBuffer(), name, obj.httpMetadata?.contentType)
+}
+
+// 読み取りの順番取り（同じものを二重に読まない。10分以上止まっている「読み取り中」はやり直す）
+const CLAIM_COND = `(amount_status IS NULL OR (amount_status = 'reading' AND (amount_read_at IS NULL OR amount_read_at < datetime('now', '-10 minutes'))))`
+
+// 請求書受付の金額を読む（1つ目のPDF＝請求書）
+export async function readInboxAmount(env: any, inboxId: number): Promise<void> {
+  if (!ocrConfigured(env) || !inboxId) return
+  const db = env.DB as D1Database
+  const claim = await db.prepare(`UPDATE invoice_inbox SET amount_status = 'reading', amount_read_at = datetime('now') WHERE id = ? AND ${CLAIM_COND}`).bind(inboxId).run()
+  if (!claim.meta.changes) return
+  const row = await db.prepare('SELECT attachment_key, attachment_name FROM invoice_inbox WHERE id = ?').bind(inboxId).first() as any
+  const r = row?.attachment_key ? await ocrR2(env, row.attachment_key, row.attachment_name || 'invoice.pdf') : { amount: null, error: '請求書がありません' }
+  if (r.error) console.error('[amount] inbox', inboxId, r.error)
+  // 読んでいる間に手で直された場合は上書きしない
+  await db.prepare(`UPDATE invoice_inbox SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`)
+    .bind(r.amount, r.amount != null ? 'ok' : 'failed', inboxId).run()
+  // この受付から作られた申請で、まだ金額が無いものにも入れる
+  if (r.amount != null) {
+    await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = 'ok' WHERE id = (SELECT application_id FROM invoice_inbox WHERE id = ?) AND (amount_status IS NULL OR amount_status IN ('reading', 'failed'))`)
+      .bind(r.amount, inboxId).run()
+  }
+}
+
+// 申請の金額を読む（請求書①）
+export async function readAppAmount(env: any, appId: number): Promise<void> {
+  if (!ocrConfigured(env) || !appId) return
+  const db = env.DB as D1Database
+  const claim = await db.prepare(`UPDATE applications SET amount_status = 'reading', amount_read_at = datetime('now') WHERE id = ? AND ${CLAIM_COND}`).bind(appId).run()
+  if (!claim.meta.changes) return
+  const att = await db.prepare(`SELECT file_key, file_name FROM attachments WHERE application_id = ? AND file_type = 'invoice1' ORDER BY id DESC LIMIT 1`).bind(appId).first() as any
+  const r = att?.file_key ? await ocrR2(env, att.file_key, att.file_name || 'invoice.pdf') : { amount: null, error: '請求書①がありません' }
+  if (r.error) console.error('[amount] app', appId, r.error)
+  await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`)
+    .bind(r.amount, r.amount != null ? 'ok' : 'failed', appId).run()
+}
+
+// まだ読んでいない「今動いている分」を少しずつ読む（画面を開いたついでに裏で動かす）
+//   対象：未申請の受付／回覧中・保留・差し戻しの申請（差し戻しは後続の再申請が無いものだけ）
+export async function catchUpAmounts(env: any, limit = 2): Promise<number> {
+  if (!ocrConfigured(env)) return 0
+  const db = env.DB as D1Database
+  const stuck = `(amount_status IS NULL OR (amount_status = 'reading' AND (amount_read_at IS NULL OR amount_read_at < datetime('now', '-10 minutes'))))`
+  const inboxRows = ((await db.prepare(`
+    SELECT id FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL AND ${stuck}
+    ORDER BY id DESC LIMIT ?`).bind(limit).all()).results || []) as any[]
+  let done = inboxRows.length
+  await Promise.all(inboxRows.map(r => readInboxAmount(env, r.id)))
+  if (done >= limit) return done
+  const appRows = ((await db.prepare(`
+    SELECT a.id FROM applications a
+    WHERE a.status IN ('circulating', 'on_hold', 'returned')
+      AND ${stuck.replace(/amount_/g, 'a.amount_')}
+      AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status = 'returned')
+      AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')
+    ORDER BY a.id DESC LIMIT ?`).bind(limit - done).all()).results || []) as any[]
+  await Promise.all(appRows.map(r => readAppAmount(env, r.id)))
+  return done + appRows.length
+}
+
+// 画面を開いたついでに裏で少しだけ読む（画面の表示は待たせない）
+export function catchUpInBackground(c: any, limit = 2): void {
+  if (!ocrConfigured(c.env)) return
+  const p = (async () => { try { await catchUpAmounts(c.env, limit) } catch (e) { console.error('[amount] catch-up', e) } })()
+  try { c.executionCtx.waitUntil(p) } catch { /* ローカル等 */ }
+}
+
+// 一覧に出す金額の表示
+export function yenCell(amount: any, status?: any): string {
+  if (amount != null && amount !== '' && Number.isFinite(Number(amount))) {
+    const hand = status === 'manual' ? ' title="手で入力した金額"' : ' title="請求書から読み取った金額（税込）"'
+    return `<span class="tabular-nums"${hand}>${Number(amount).toLocaleString()}<span class="text-[10px] text-gray-400 ml-0.5">円</span></span>`
+  }
+  if (status === 'reading') return '<span class="text-[11px] text-gray-400" title="請求書から金額を読み取っています">読取中…</span>'
+  if (status === 'failed') return '<span class="text-gray-300" title="請求書から金額を読み取れませんでした">－</span>'
+  return '<span class="text-gray-300">－</span>'
+}
