@@ -46,6 +46,7 @@ export const NOTIFY_TYPE_LABEL: Record<string, string> = {
   recalled: '申請者の取消',
   reminder_summary: 'リマインドのまとめ',
   inbox_remind_supervisor: '受付リマインド（上長へ）',
+  inbox_dup_suspect: '申請済みかもしれない受付',
 }
 
 export const CHANNEL_LABEL: Record<string, string> = { email: 'メール', lineworks: 'LINE WORKS' }

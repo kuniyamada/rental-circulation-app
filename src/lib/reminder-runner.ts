@@ -14,7 +14,7 @@ export type ReminderRunResult = {
   today: string
   trigger: 'auto' | 'manual'
   skipped_reason?: string
-  inbox: { active: boolean; targets: number; sent: number; due_later: number; max_reached: number }
+  inbox: { active: boolean; targets: number; sent: number; due_later: number; max_reached: number; suspect?: number; suspect_new?: number }
   review: { active: boolean; targets: number; sent: number; failed: number; due_later: number; max_reached: number }
   dry_run?: boolean
   would_send?: { kind: '受付' | '承認'; to: string; item: string; count: number; supervisor?: string }[]
@@ -71,6 +71,38 @@ function reviewReminderHtml(t: any, newCount: number, appUrl: string): string {
 </html>`
 }
 
+// 申請済みかもしれない受付を、業務管理課へ知らせる（フロントへのリマインドは止めている）
+async function notifyOpsSuspects(db: D1Database, origin: string, list: { mansion: string; no: any; front: string; appNumber: string; appId: number }[]) {
+  const ops = (await db.prepare("SELECT id FROM users WHERE role = 'operations' AND is_active = 1").all()).results as any[]
+  if (!ops.length) return
+  const no3 = (n: any) => n != null && n !== '' ? String(n).padStart(3, '0') + ' ' : ''
+  const url = `${origin}/inbox?status=pending`
+  const lines = list.map(x => `・${no3(x.no)}${x.mansion}（${x.front}さん）→ ${x.appNumber}`)
+  const rowsHtml = list.map(x => `<tr style="border-bottom:1px solid #e5e7eb;"><td style="padding:6px 10px 6px 0;font-size:13px;"><strong>${esc(no3(x.no) + x.mansion)}</strong></td><td style="padding:6px 10px 6px 0;font-size:13px;white-space:nowrap;">${esc(x.front)}</td><td style="padding:6px 0;font-size:13px;white-space:nowrap;"><a href="${esc(origin)}/applications/${x.appId}">${esc(x.appNumber)}</a></td></tr>`).join('')
+  const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"></head>
+<body style="font-family:sans-serif;color:#333;margin:0;padding:0;background:#f5f5f5;">
+  <div style="max-width:600px;margin:32px auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+    <div style="background:#b45309;padding:18px 24px;">
+      <h2 style="color:#fff;margin:0;font-size:17px;">⚠ 申請済みかもしれない受付があります（${list.length}件）</h2>
+    </div>
+    <div style="padding:20px 24px;">
+      <p style="font-size:13px;margin:0 0 12px;">次の受付は、受付のあとに同じ物件・同じ担当者の申請が出ています（受付とはつながっていません）。<br>二重申請を防ぐため、<strong>フロントへのリマインドを止めています</strong>。<br>受付一覧で中身を見比べて、「申請済みにする」か「別の請求書」を押してください。</p>
+      <table style="border-collapse:collapse;width:100%;">${rowsHtml}</table>
+      <a href="${esc(url)}" style="display:inline-block;margin-top:18px;padding:10px 22px;background:#396999;color:#fff;text-decoration:none;border-radius:6px;font-size:13px;font-weight:600;">受付一覧を開く →</a>
+    </div>
+  </div>
+</body></html>`
+  for (const u of ops) {
+    await notifyUser(db, u.id, {
+      type: 'inbox_dup_suspect',
+      subject: `【確認のお願い】申請済みかもしれない受付があります（${list.length}件）`,
+      html,
+      lwText: ['⚠ 申請済みかもしれない受付があります', '受付のあとに同じ物件・同じ担当者の申請が出ているため、フロントへのリマインドを止めています。', '', ...lines, '', '受付一覧で「申請済みにする」か「別の請求書」を押してください。'].join('\n'),
+      lwButton: { label: '受付一覧を開く', url },
+    })
+  }
+}
+
 export async function runReminders(db: D1Database, origin: string, trigger: 'auto' | 'manual', opts: { dryRun?: boolean } = {}): Promise<ReminderRunResult> {
   const dry = !!opts.dryRun
   const nowDate = new Date()
@@ -99,7 +131,8 @@ export async function runReminders(db: D1Database, origin: string, trigger: 'aut
     const interval = settings.remind_interval_days || 3
     const max = settings.remind_max_count || 3
     const rows = (await db.prepare(`
-      SELECT ii.id, ii.front_user_id, ii.note, ii.remind_count, ii.last_reminded_at, ii.notified_at, ii.created_at,
+      SELECT ii.id, ii.front_user_id, ii.mansion_id, ii.note, ii.remind_count, ii.last_reminded_at, ii.notified_at, ii.created_at,
+             ii.dup_status, ii.dup_app_id, m.mansion_number AS mansion_number,
              m.name AS mansion_name, r.name AS registered_by_name, f.name AS front_name,
              m.supervisor_user_id AS sup_id, sv.name AS sup_name
       FROM invoice_inbox ii
@@ -110,7 +143,32 @@ export async function runReminders(db: D1Database, origin: string, trigger: 'aut
       WHERE ii.status = 'pending'
     `).all()).results as any[]
     result.inbox.targets = rows.length
+    result.inbox.suspect = 0
+    result.inbox.suspect_new = 0
+    const newSuspects: { mansion: string; no: any; front: string; appNumber: string; appId: number }[] = []
     for (const it of rows) {
+      // 申請済みかもしれない受付は、フロントへは送らない（業務管理課が確認するまで止める）
+      //   受付のあとに、同じ物件・同じ担当者の申請が（受付とつながらずに）出ていたら「申請済みかも」とする
+      //   業務管理課が「別の請求書」と確認したもの（dup_status = 'different'）は調べない
+      if (it.dup_status === 'suspect') { result.inbox.suspect++; continue }
+      if (it.dup_status !== 'different') {
+        const dup = await db.prepare(`
+          SELECT a.id, a.application_number FROM applications a
+          WHERE a.mansion_id = ? AND a.applicant_id = ? AND a.status <> 'withdrawn'
+            AND a.created_at >= datetime(?)
+            AND NOT EXISTS (SELECT 1 FROM invoice_inbox x WHERE x.application_id = a.id)
+          ORDER BY a.created_at ASC LIMIT 1
+        `).bind(it.mansion_id, it.front_user_id, it.created_at).first() as any
+        if (dup) {
+          result.inbox.suspect++
+          result.inbox.suspect_new = (result.inbox.suspect_new || 0) + 1
+          newSuspects.push({ mansion: it.mansion_name || '', no: it.mansion_number, front: it.front_name || '', appNumber: dup.application_number, appId: dup.id })
+          if (!dry) {
+            await db.prepare("UPDATE invoice_inbox SET dup_status = 'suspect', dup_app_id = ?, updated_at = ? WHERE id = ?").bind(dup.id, now, it.id).run()
+          }
+          continue
+        }
+      }
       if ((it.remind_count || 0) >= max) { result.inbox.max_reached++; continue }
       const base = latest(it.last_reminded_at, it.notified_at, it.created_at)
       const due = remindDueDate(base, interval)
@@ -166,6 +224,7 @@ export async function runReminders(db: D1Database, origin: string, trigger: 'aut
       sentItems.push({ kind: '受付', to: it.front_name || '', item: it.mansion_name || '', count: newCount, ok: delivered, sup })
       result.inbox.sent++
     }
+    if (newSuspects.length && !dry) await notifyOpsSuspects(db, origin, newSuspects)
   }
 
   // ---------- ② 承認者へのリマインド ----------
@@ -298,7 +357,7 @@ export function describeRun(r: ReminderRunResult | null): string {
   const head = r.trigger === 'auto' ? '自動実行' : '手動実行'
   if (r.skipped_reason) return `${head}：今日は「${r.skipped_reason}」のため送信しませんでした`
   const parts: string[] = []
-  parts.push(r.inbox.active ? `① 受付後リマインド ${r.inbox.sent}件送信` : '① 受付後リマインドは無効')
+  parts.push(r.inbox.active ? `① 受付後リマインド ${r.inbox.sent}件送信${r.inbox.suspect ? `（申請済みかもしれないため止めた ${r.inbox.suspect}件）` : ''}` : '① 受付後リマインドは無効')
   parts.push(r.review.active ? `② 承認者リマインド ${r.review.sent}件送信${r.review.failed ? `（送れなかった ${r.review.failed}件）` : ''}` : '② 承認者リマインドは無効')
   if (r.summary && (r.summary.sent_to.length || r.summary.failed_to.length)) {
     parts.push(`まとめ：${r.summary.sent_to.length ? r.summary.sent_to.join('・') + 'さんへ送信' : ''}${r.summary.failed_to.length ? `（送れなかった：${r.summary.failed_to.join('・')}）` : ''}`)

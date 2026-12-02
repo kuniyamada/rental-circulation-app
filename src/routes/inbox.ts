@@ -235,11 +235,13 @@ inbox.get('/', async (c) => {
       m.mansion_number,
       f.name as front_name,
       f.email as front_email,
-      r.name as registered_by_name
+      r.name as registered_by_name,
+      da.application_number as dup_app_number
     FROM invoice_inbox ii
     LEFT JOIN mansions m ON ii.mansion_id = m.id
     LEFT JOIN users f ON ii.front_user_id = f.id
     LEFT JOIN users r ON ii.registered_by = r.id
+    LEFT JOIN applications da ON da.id = ii.dup_app_id
     ${where}
     ORDER BY ii.created_at DESC
   `).all()
@@ -323,6 +325,8 @@ inbox.get('/', async (c) => {
       <div class="bg-green-50 border border-green-200 text-green-700 text-sm rounded-lg px-4 py-2">✅ 受付の内容を保存しました（お知らせは送っていません。必要なら「再通知」を押してください）</div>` : ''}
       ${c.req.query('edit_error') ? `
       <div class="bg-red-50 border border-red-200 text-red-600 text-sm rounded-lg px-4 py-2">⚠ ${c.req.query('edit_error') === 'applied' ? 'この受付はすでに申請済のため編集できません' : '対象の受付が見つかりませんでした'}</div>` : ''}
+      ${c.req.query('dup_done') ? `
+      <div class="bg-green-50 border border-green-200 text-green-700 text-sm rounded-lg px-4 py-2">✅ ${c.req.query('dup_done') === 'applied' ? '受付を申請済みにしました（リマインドは送られません）' : '別の請求書として、フロントへのリマインドを再開しました'}</div>` : ''}
       ${c.req.query('deleted') ? `
       <div class="bg-green-50 border border-green-200 text-green-700 text-sm rounded-lg px-4 py-2">✅ 受付を削除しました</div>` : ''}
       ${c.req.query('delete_error') ? `
@@ -374,6 +378,19 @@ inbox.get('/', async (c) => {
                       <span class="text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap ${statusColor[item.status] || ''}">
                         ${statusLabel[item.status] || item.status}
                       </span>
+                      ${item.status === 'pending' && item.dup_status === 'suspect' ? `
+                      <div class="mt-1 text-[11px] bg-amber-50 border border-amber-300 text-amber-900 rounded px-1.5 py-1 whitespace-normal max-w-[230px]">
+                        ⚠ 申請済みかも：<a href="/applications/${item.dup_app_id}" target="_blank" class="underline font-semibold">${esc(item.dup_app_number || '申請')}</a>
+                        <span class="block text-amber-700">リマインドを止めています</span>
+                        <div class="flex gap-1 mt-1">
+                          <form method="POST" action="/inbox/${item.id}/dup-applied" onsubmit="return confirm('この受付を ${esc(item.dup_app_number || '')} で申請済みにしますか？\\nリマインドは送られなくなります。')">
+                            <button type="submit" class="px-1.5 py-0.5 bg-emerald-600 text-white rounded hover:bg-emerald-700 whitespace-nowrap">申請済みにする</button>
+                          </form>
+                          <form method="POST" action="/inbox/${item.id}/dup-different" onsubmit="return confirm('別の請求書として、フロントへのリマインドを再開しますか？')">
+                            <button type="submit" class="px-1.5 py-0.5 bg-white border border-amber-400 text-amber-800 rounded hover:bg-amber-100 whitespace-nowrap">別の請求書</button>
+                          </form>
+                        </div>
+                      </div>` : ''}
                     </td>
                     <td class="px-2 py-1.5">
                       <div class="flex items-center gap-1 justify-end">
@@ -1093,6 +1110,33 @@ inbox.post('/:id/remind', async (c) => {
 // ============================================================
 // キャンセル処理
 // ============================================================
+// ============================================================
+// 申請済みかもしれない受付の確認（業務管理課）
+//   申請済みにする：見つかった申請とつなげて「申請済」にする（リマインドは止まる）
+//   別の請求書　　：リマインドを再開し、以後この確認はしない
+// ============================================================
+inbox.post('/:id/dup-applied', async (c) => {
+  const user = (c as any).get('user') as any
+  if (user.role !== 'operations' && !user.is_admin) return c.redirect('/')
+  const db = c.env.DB
+  const id = c.req.param('id')
+  const now = new Date().toISOString()
+  const it = await db.prepare("SELECT id, dup_app_id FROM invoice_inbox WHERE id = ? AND status = 'pending' AND dup_status = 'suspect'").bind(id).first() as any
+  if (!it || !it.dup_app_id) return c.redirect('/inbox?status=pending')
+  await db.prepare("UPDATE invoice_inbox SET status = 'applied', application_id = ?, dup_status = NULL, updated_at = ? WHERE id = ?")
+    .bind(it.dup_app_id, now, id).run()
+  return c.redirect('/inbox?status=pending&dup_done=applied')
+})
+inbox.post('/:id/dup-different', async (c) => {
+  const user = (c as any).get('user') as any
+  if (user.role !== 'operations' && !user.is_admin) return c.redirect('/')
+  const db = c.env.DB
+  const id = c.req.param('id')
+  const now = new Date().toISOString()
+  await db.prepare("UPDATE invoice_inbox SET dup_status = 'different', updated_at = ? WHERE id = ? AND status = 'pending'").bind(now, id).run()
+  return c.redirect('/inbox?status=pending&dup_done=different')
+})
+
 inbox.post('/:id/cancel', async (c) => {
   const user = (c as any).get('user') as any
   if (user.role !== 'operations' && !user.is_admin) return c.redirect('/')

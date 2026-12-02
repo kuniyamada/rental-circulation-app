@@ -780,6 +780,16 @@ applications.get('/new', async (c) => {
     `).bind(inboxId).first()
   }
 
+  // 自分宛ての未申請の受付（新規申請で物件番号を入れたときに「届いている請求書があります」と案内する）
+  const myOpenInbox = ((await db.prepare(`
+    SELECT ii.id, ii.mansion_id, ii.created_at, ii.attachment_name, ii.note, r.name AS registered_by_name
+    FROM invoice_inbox ii LEFT JOIN users r ON r.id = ii.registered_by
+    WHERE ii.status = 'pending' AND ii.front_user_id = ?
+    ORDER BY ii.created_at ASC
+  `).bind(user.uid).all()).results as any[]).map((r: any) => ({
+    id: r.id, mansionId: r.mansion_id, date: jst(r.created_at, 10), file: r.attachment_name || '', note: r.note || '', by: r.registered_by_name || '業務管理課',
+  }))
+
   // === 元請セット申請Bの引き継ぎ ===
   const fromMotoukeId = c.req.query('from_motouke') ? parseInt(c.req.query('from_motouke')!) : null
   let motoukeSource: any = null
@@ -988,6 +998,8 @@ applications.get('/new', async (c) => {
                 <div id="mansionNotFound" class="hidden px-3 py-2 text-sm text-red-500 mt-1">⚠ 該当するマンションが見つかりません</div>
               </div>
             </div>
+            <!-- この物件に、自分宛ての未申請の受付があれば案内する（二重申請を防ぐ） -->
+            <div id="openInboxNotice" class="hidden mt-3 border-2 border-orange-300 bg-orange-50 rounded-lg px-3 py-2.5 text-sm"></div>
             <!-- hidden inputs -->
             <input type="hidden" name="mansion_id" id="mansionIdInput" required>
             <input type="hidden" name="title" id="titleInput">
@@ -1849,6 +1861,27 @@ applications.get('/new', async (c) => {
         box.innerHTML = html;
       }
 
+      // 自分宛ての未申請の受付（受付から申請すれば、受付は自動で「申請済」になりリマインドも止まる）
+      const MY_OPEN_INBOX = ${(inboxId || resubmitSource || motoukeSource) ? '[]' : JSON.stringify(myOpenInbox).replace(/</g, '\\u003c')};
+      function showOpenInbox(mansionId) {
+        const box = document.getElementById('openInboxNotice');
+        if (!box) return;
+        const list = MY_OPEN_INBOX.filter(function(x) { return String(x.mansionId) === String(mansionId) });
+        if (!list.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+        const esc = function(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function(ch) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] }) };
+        box.innerHTML = '<p class="font-bold text-orange-800">📥 この物件には、業務管理課から届いている請求書があります（' + list.length + '件）</p>' +
+          '<p class="text-xs text-orange-700 mt-0.5 mb-2">届いている請求書の申請なら、下の「この受付から申請する」から出してください。受付と申請がつながり、リマインドが止まります（二重申請の防止）。別の請求書なら、このまま続けてください。</p>' +
+          list.map(function(x) {
+            return '<div class="flex items-center gap-2 bg-white rounded px-2 py-1.5 mb-1 border border-orange-200">' +
+              '<span class="text-xs text-gray-500 whitespace-nowrap">' + esc(x.date) + '</span>' +
+              '<a href="/inbox/' + x.id + '/download" target="_blank" class="flex-1 min-w-0 truncate text-[#396999] hover:underline text-xs" title="' + esc(x.file) + '">📎 ' + esc(x.file || '請求書') + '</a>' +
+              (x.note ? '<span class="text-[11px] text-gray-500 truncate max-w-[10rem]" title="' + esc(x.note) + '">💬 ' + esc(x.note) + '</span>' : '') +
+              '<a href="/applications/new?inbox_id=' + x.id + '" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-2.5 py-1 rounded">この受付から申請する</a>' +
+              '</div>';
+          }).join('');
+        box.classList.remove('hidden');
+      }
+
       function searchMansion(val) {
         const num = parseInt(val);
         const resultEl = document.getElementById('mansionResult');
@@ -1865,6 +1898,7 @@ applications.get('/new', async (c) => {
           // マンションクリア時は担当者の自動セットも解除
           applyMansionDefaults(null);
           clearBudget();
+          showOpenInbox(null);
           return;
         }
 
@@ -1879,6 +1913,7 @@ applications.get('/new', async (c) => {
           applyMansionDefaults(found);
           updateReviewerPreview();
           scheduleBudget(found.number);
+          showOpenInbox(found.id);
         } else {
           resultEl.textContent = '番号を入力するとマンション名が表示されます';
           resultEl.className = 'px-3 py-2.5 border border-dashed border-gray-300 rounded-lg text-sm text-gray-400 bg-gray-50 min-h-[42px] flex items-center';
