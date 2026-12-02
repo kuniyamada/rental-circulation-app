@@ -357,7 +357,7 @@ inbox.get('/', async (c) => {
                 ${(items.results as any[]).map(item => {
                   const files = inboxFiles(item)
                   return `
-                  <tr class="hover:bg-gray-50">
+                  <tr class="inbox-row cursor-pointer" data-href="/inbox/${item.id}" title="クリックで受付の詳細を開く（Ctrlキーを押しながらで別のタブ）">
                     <td class="px-2 py-1.5 text-xs text-gray-600 whitespace-nowrap" title="登録: ${esc(item.registered_by_name || '-')}">${fmtJst(item.created_at)}<span class="ml-1 text-[11px] text-gray-400">${esc(String(item.registered_by_name || '').split(/[\s\u3000]/)[0])}</span></td>
                     <td class="px-2 py-1.5">
                       <div class="flex items-baseline gap-2 min-w-0">
@@ -416,7 +416,27 @@ inbox.get('/', async (c) => {
       </div>
     </div>
   `
-  return c.html(layout('請求書受付管理', content, user))
+  const rowScript = `
+    <style>
+      tr.inbox-row > td { transition: background-color .08s; }
+      tr.inbox-row:hover > td { background-color: #DBEAFE; }
+      tr.inbox-row:hover > td:first-child { box-shadow: inset 4px 0 0 #2563EB; }
+    </style>
+    <script>
+      // 受付一覧：行のどこを押しても詳細を開く（行の中のボタン・リンク・履歴はそれぞれの働きを優先）
+      document.addEventListener('click', function(e) {
+        const row = e.target.closest && e.target.closest('tr.inbox-row')
+        if (!row) return
+        if (e.target.closest('a, button, form, input, select, textarea, label, details, summary')) return
+        const sel = window.getSelection && window.getSelection()
+        if (sel && String(sel).length > 0) return
+        const href = row.getAttribute('data-href')
+        if (!href) return
+        if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(href, '_blank')
+        else location.href = href
+      })
+    </script>`
+  return c.html(layout('請求書受付管理', content + rowScript, user))
 })
 
 // ============================================================
@@ -572,6 +592,145 @@ inbox.post('/bulk/notify', async (c) => {
     }
   }
   return c.json({ ok: true, groups: Object.keys(groups).length, count: rows.length })
+})
+
+// ============================================================
+// 受付の詳細（一覧の行を押すと開く）
+//   業務管理課・管理者：すべて見られて、状態に応じた操作ボタンあり
+//   担当フロント本人：見るだけ（未申請なら「この受付から申請する」）
+// ============================================================
+inbox.get('/:id{[0-9]+}', async (c) => {
+  const user = (c as any).get('user') as any
+  const db = c.env.DB
+  const id = parseInt(c.req.param('id'))
+  const item = await db.prepare(`
+    SELECT ii.*, m.name AS mansion_name, m.mansion_number, f.name AS front_name, f.email AS front_email,
+           r.name AS registered_by_name, a.application_number AS app_number, a.status AS app_status,
+           da.application_number AS dup_app_number
+    FROM invoice_inbox ii
+    LEFT JOIN mansions m ON m.id = ii.mansion_id
+    LEFT JOIN users f ON f.id = ii.front_user_id
+    LEFT JOIN users r ON r.id = ii.registered_by
+    LEFT JOIN applications a ON a.id = ii.application_id
+    LEFT JOIN applications da ON da.id = ii.dup_app_id
+    WHERE ii.id = ?
+  `).bind(id).first() as any
+  if (!item) return c.redirect('/inbox?edit_error=notfound')
+  const isOps = user.role === 'operations' || !!user.is_admin
+  if (!isOps && Number(user.uid) !== Number(item.front_user_id)) return c.redirect('/')
+
+  const esc = escAttr
+  const no3 = item.mansion_number != null ? String(item.mansion_number).padStart(3, '0') : ''
+  const files = inboxFiles(item)
+  const logs = ((await db.prepare('SELECT * FROM notify_logs WHERE inbox_id = ? ORDER BY id DESC LIMIT 200').bind(id).all().catch(() => ({ results: [] as any[] }))).results as any[])
+  const statusLabel: Record<string, string> = { pending: '未申請', applied: '申請済', cancelled: 'キャンセル' }
+  const statusColor: Record<string, string> = { pending: 'bg-yellow-100 text-yellow-700', applied: 'bg-green-100 text-green-700', cancelled: 'bg-gray-100 text-gray-500' }
+  const doneMsg: Record<string, string> = {
+    reminded: '担当フロントに再通知を送りました',
+    dup_applied: '受付を申請済みにしました（リマインドは送られません）',
+    dup_different: '別の請求書として、フロントへのリマインドを再開しました',
+  }
+  const done = doneMsg[c.req.query('done') || ''] || ''
+  const fileLabel = (n: number) => n === 1 ? '請求書' : n === 2 ? '資料①' : '資料②'
+
+  const row = (label: string, value: string) => `<div class="flex gap-3 py-1.5 border-b border-gray-100 last:border-0"><dt class="w-28 shrink-0 text-xs text-gray-500 pt-0.5">${label}</dt><dd class="text-sm text-gray-800 min-w-0 break-words">${value}</dd></div>`
+
+  const actions: string[] = []
+  if (item.status === 'pending' && isOps) {
+    actions.push(`<a href="/inbox/${id}/edit" class="text-sm px-3 py-1.5 bg-[#EEF4FA] text-[#396999] hover:bg-[#D5E5F2] rounded-lg font-semibold whitespace-nowrap">✏️ 編集</a>`)
+    actions.push(`<form method="POST" action="/inbox/${id}/remind" onsubmit="return confirm('${esc(item.front_name || '')}さんに再通知を送信しますか？')"><input type="hidden" name="back" value="detail"><button type="submit" class="text-sm px-3 py-1.5 bg-orange-50 text-orange-600 hover:bg-orange-100 rounded-lg font-semibold whitespace-nowrap">🔁 再通知</button></form>`)
+  }
+  if (item.status === 'pending' && !isOps && Number(user.uid) === Number(item.front_user_id)) {
+    actions.push(`<a href="/applications/new?inbox_id=${id}" class="text-sm px-3 py-1.5 bg-orange-500 hover:bg-orange-600 text-white rounded-lg font-semibold whitespace-nowrap">この受付から申請する →</a>`)
+  }
+  if ((item.status === 'pending' || item.status === 'cancelled') && isOps) {
+    actions.push(`<form method="POST" action="/inbox/${id}/delete" onsubmit="return confirm('この受付を削除しますか？\\n添付PDFも削除され、元に戻せません。')"><button type="submit" class="text-sm px-3 py-1.5 bg-red-50 text-red-600 hover:bg-red-100 rounded-lg font-semibold whitespace-nowrap">🗑 削除</button></form>`)
+  }
+  if (item.status === 'applied' && item.application_id) {
+    actions.push(`<a href="/applications/${item.application_id}" class="text-sm px-3 py-1.5 bg-[#396999] hover:bg-[#2E5580] text-white rounded-lg font-semibold whitespace-nowrap">申請を見る（${esc(item.app_number || '')}）→</a>`)
+  }
+
+  const dupBox = item.status === 'pending' && item.dup_status === 'suspect' ? `
+    <div class="bg-amber-50 border border-amber-300 rounded-xl p-4 text-sm text-amber-900">
+      <p class="font-bold">⚠ 申請済みかもしれません：<a href="/applications/${item.dup_app_id}" target="_blank" class="underline">${esc(item.dup_app_number || '申請')}</a></p>
+      <p class="text-xs mt-1">受付のあとに、同じ物件・同じ担当者の申請が出ています。二重申請を防ぐため、フロントへのリマインドを止めています。中身を見比べて選んでください。</p>
+      ${isOps ? `<div class="flex gap-2 mt-2">
+        <form method="POST" action="/inbox/${id}/dup-applied" onsubmit="return confirm('この受付を ${esc(item.dup_app_number || '')} で申請済みにしますか？')"><input type="hidden" name="back" value="detail"><button type="submit" class="text-xs px-3 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold">申請済みにする</button></form>
+        <form method="POST" action="/inbox/${id}/dup-different" onsubmit="return confirm('別の請求書として、フロントへのリマインドを再開しますか？')"><input type="hidden" name="back" value="detail"><button type="submit" class="text-xs px-3 py-1.5 bg-white border border-amber-400 text-amber-800 rounded-lg hover:bg-amber-100 font-semibold">別の請求書</button></form>
+      </div>` : ''}
+    </div>` : ''
+
+  const logItems = logs.length ? logs.map((l: any) => {
+    const ok = l.status === 'sent'
+    const st = ok ? '<span class="text-green-700 font-semibold">送信済</span>' : l.status === 'failed' ? '<span class="text-red-600 font-bold">送信失敗</span>' : '<span class="text-red-600 font-bold">未送信</span>'
+    return `<li class="py-2 border-b border-gray-100 last:border-0 text-xs">
+      <div class="flex flex-wrap gap-x-3"><span class="text-gray-500 whitespace-nowrap">${fmtJst(l.created_at)}</span><span class="font-semibold text-gray-700">${esc(NOTIFY_TYPE_LABEL[l.notification_type] || l.notification_type)}</span><span class="text-gray-500">${esc(CHANNEL_LABEL[l.channel] || l.channel)}</span>${st}</div>
+      <div class="text-gray-400 break-all">宛先: ${esc(l.recipient_name || '-')}${l.to_address ? '（' + esc(l.to_address) + '）' : ''}</div>
+      ${ok ? '' : `<div class="text-red-500 break-all">理由: ${esc(l.error || '-')}</div>`}
+    </li>`
+  }).join('') : '<li class="py-2 text-xs text-gray-400">記録なし</li>'
+
+  const backHref = (() => {
+    const ref = c.req.header('Referer') || ''
+    try { const u = new URL(ref); if (u.origin === new URL(c.req.url).origin && u.pathname === '/inbox') return u.pathname + u.search } catch {}
+    return '/inbox'
+  })()
+
+  const content = `
+    <div class="max-w-6xl space-y-4">
+      ${done ? `<div class="bg-green-50 border border-green-200 text-green-700 text-sm rounded-lg px-4 py-2">✅ ${done}</div>` : ''}
+      <div class="flex items-center gap-3 flex-wrap">
+        <a href="${esc(backHref)}" class="text-sm text-gray-500 hover:text-gray-700">← 一覧に戻る</a>
+        <h2 class="text-xl font-bold text-gray-800">${no3 ? `<span class="text-[#2E5580] mr-2">${esc(no3)}</span>` : ''}${esc(item.mansion_name || '-')}</h2>
+        <span class="text-xs px-2 py-0.5 rounded-full font-medium ${statusColor[item.status] || ''}">${statusLabel[item.status] || esc(item.status)}</span>
+        <div class="ml-auto flex items-center gap-2 flex-wrap">${actions.join('')}</div>
+      </div>
+      ${dupBox}
+      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-4">
+        <div class="space-y-4">
+          <section id="inbox-info" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+            <h3 class="font-semibold text-gray-800 mb-2">受付の内容</h3>
+            <dl>
+              ${row('マンション', `${no3 ? esc(no3) + ' ' : ''}${esc(item.mansion_name || '-')}`)}
+              ${row('担当フロント', esc(item.front_name || '-'))}
+              ${row('登録者', esc(item.registered_by_name || '-'))}
+              ${row('登録日時', fmtJst(item.created_at))}
+              ${row('状態', `${statusLabel[item.status] || esc(item.status)}${item.status === 'applied' && item.application_id ? `　<a href="/applications/${item.application_id}" class="text-[#396999] hover:underline">${esc(item.app_number || '')}</a>` : ''}`)}
+              ${row('再通知', (item.remind_count || 0) > 0 ? `${item.remind_count}回（最後：${fmtJst(item.last_reminded_at)}）` : 'なし')}
+              ${row('備考', item.note ? `<span class="whitespace-pre-wrap">${esc(item.note)}</span>` : '<span class="text-gray-400">なし</span>')}
+            </dl>
+          </section>
+          <section id="inbox-notify-history" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+            <h3 class="font-semibold text-gray-800 mb-1">お知らせの履歴 <span class="text-xs font-normal text-gray-400">${logs.length}件</span></h3>
+            <ul class="max-h-[420px] overflow-y-auto">${logItems}</ul>
+          </section>
+        </div>
+        <section id="inbox-files" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+          <div class="flex items-center gap-2 flex-wrap mb-2">
+            <h3 class="font-semibold text-gray-800">添付PDF</h3>
+            ${files.map(f => `<button type="button" data-n="${f.n}" onclick="showInboxPdf(${f.n})" class="inbox-pdf-tab text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-700 hover:bg-gray-50">${fileLabel(f.n)}：${esc(f.name.length > 22 ? f.name.slice(0, 21) + '…' : f.name)}</button>`).join('')}
+            ${files.length ? `<a id="inboxPdfNewTab" href="/inbox/${id}/download?n=${files[0].n}" target="_blank" class="ml-auto text-xs text-[#396999] hover:underline">🗗 別のタブで開く</a>` : ''}
+          </div>
+          ${files.length
+            ? `<iframe id="inboxPdfFrame" src="/inbox/${id}/download?n=${files[0].n}" class="w-full rounded-lg border border-gray-200" style="height:75vh"></iframe>`
+            : '<p class="text-sm text-gray-400">添付PDFはありません</p>'}
+        </section>
+      </div>
+    </div>
+    <script>
+      function showInboxPdf(n) {
+        const url = '/inbox/${id}/download?n=' + n
+        const fr = document.getElementById('inboxPdfFrame'); if (fr) fr.src = url
+        const nt = document.getElementById('inboxPdfNewTab'); if (nt) nt.href = url
+        document.querySelectorAll('.inbox-pdf-tab').forEach(function(b) {
+          const on = String(b.dataset.n) === String(n)
+          b.classList.toggle('bg-[#396999]', on); b.classList.toggle('text-white', on); b.classList.toggle('border-[#396999]', on)
+          b.classList.toggle('text-gray-700', !on)
+        })
+      }
+      ${files.length ? `showInboxPdf(${files[0].n})` : ''}
+    </script>`
+  return c.html(layout(`受付の詳細: ${item.mansion_name || ''}`, content, user))
 })
 
 inbox.get('/new', (c) => renderInboxForm(c, null))
@@ -1087,7 +1246,9 @@ inbox.post('/:id/remind', async (c) => {
     WHERE ii.id = ?
   `).bind(id).first() as any
 
-  if (!item || item.status !== 'pending') return c.redirect('/inbox')
+  const remindBody = await c.req.parseBody().catch(() => ({} as any)) as any
+  const backToDetail = remindBody.back === 'detail'
+  if (!item || item.status !== 'pending') return c.redirect(backToDetail ? `/inbox/${id}` : '/inbox')
 
   const newCount = (item.remind_count || 0) + 1
   await db.prepare(`
@@ -1104,7 +1265,7 @@ inbox.post('/:id/remind', async (c) => {
     inboxId: item.id,
   }))
 
-  return c.redirect('/inbox?reminded=1')
+  return c.redirect(backToDetail ? `/inbox/${id}?done=reminded` : '/inbox?reminded=1')
 })
 
 // ============================================================
@@ -1125,7 +1286,8 @@ inbox.post('/:id/dup-applied', async (c) => {
   if (!it || !it.dup_app_id) return c.redirect('/inbox?status=pending')
   await db.prepare("UPDATE invoice_inbox SET status = 'applied', application_id = ?, dup_status = NULL, updated_at = ? WHERE id = ?")
     .bind(it.dup_app_id, now, id).run()
-  return c.redirect('/inbox?status=pending&dup_done=applied')
+  const b1 = await c.req.parseBody().catch(() => ({} as any)) as any
+  return c.redirect(b1.back === 'detail' ? `/inbox/${id}?done=dup_applied` : '/inbox?status=pending&dup_done=applied')
 })
 inbox.post('/:id/dup-different', async (c) => {
   const user = (c as any).get('user') as any
@@ -1134,7 +1296,8 @@ inbox.post('/:id/dup-different', async (c) => {
   const id = c.req.param('id')
   const now = new Date().toISOString()
   await db.prepare("UPDATE invoice_inbox SET dup_status = 'different', updated_at = ? WHERE id = ? AND status = 'pending'").bind(now, id).run()
-  return c.redirect('/inbox?status=pending&dup_done=different')
+  const b2 = await c.req.parseBody().catch(() => ({} as any)) as any
+  return c.redirect(b2.back === 'detail' ? `/inbox/${id}?done=dup_different` : '/inbox?status=pending&dup_done=different')
 })
 
 inbox.post('/:id/cancel', async (c) => {
