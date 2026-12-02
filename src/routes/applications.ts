@@ -1020,6 +1020,7 @@ applications.get('/new', async (c) => {
     account_item_required: '勘定科目を入力してください',
     account_item_too_long: '勘定科目は10文字以内で入力してください',
     estimate_required: '見積書を添付してください（元請の場合は必須です）',
+    estimate_pdf_only: '見積書はPDFファイルのみ添付できます。PDFを選び直してください',
   }
   const newErrMsg = NEW_ERRORS[newErrKey] || ''
   const content = `
@@ -1422,10 +1423,30 @@ applications.get('/new', async (c) => {
                 })()}
                 <input type="hidden" id="estimateInherited" value="${resubmitAttachments.find(a => a.file_type === 'estimate') ? '1' : ''}">
                 <p id="estimateValidationMsg" class="hidden text-xs font-semibold text-red-600 mb-2">⚠ 見積書を添付してください</p>
+                <p class="text-xs text-gray-500 mb-2">PDFファイルのみ添付できます</p>
+                <p id="estimatePdfOnlyMsg" class="hidden text-xs font-semibold text-red-600 mb-2">⚠ 見積書はPDFファイルのみ添付できます。PDFを選び直してください</p>
+                <script>
+                  // 見積書はPDFのみ（拡張子 .pdf / .PDF）。PDF以外を選んだら外して知らせる
+                  function checkEstimatePdf(input) {
+                    var msg = document.getElementById('estimatePdfOnlyMsg')
+                    var f = input.files && input.files[0]
+                    if (f && String(f.name || '').toLowerCase().slice(-4) !== '.pdf') {
+                      input.value = ''
+                      if (msg) msg.classList.remove('hidden')
+                      var btn = document.getElementById('estimatePreview')
+                      if (btn) { btn.classList.add('hidden'); btn.classList.remove('inline-flex') }
+                      alert('見積書はPDFファイルのみ添付できます。PDFを選び直してください。')
+                      input.dispatchEvent(new Event('change', { bubbles: true }))
+                      return false
+                    }
+                    if (msg) msg.classList.add('hidden')
+                    return true
+                  }
+                </script>
                 <div class="flex items-center gap-2">
                   <input type="file" name="estimate" id="estimateInput"
-                    accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.xlsx,.xls,.docx,.doc,application/pdf,image/*,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
-                    onchange="handleFilePreview(this, 'estimatePreview')"
+                    accept=".pdf,application/pdf"
+                    onchange="if (!checkEstimatePdf(this)) return; handleFilePreview(this, 'estimatePreview')"
                     class="flex-1 text-sm text-gray-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-sm file:bg-[#EEF4FA] file:text-[#396999] hover:file:bg-[#D5E5F2]">
                   <button type="button" id="estimatePreview" onclick="openFilePreview('estimateInput')"
                     class="hidden items-center gap-1 px-3 py-1.5 bg-[#396999] text-white text-xs rounded-md hover:bg-[#2E5580]">
@@ -2796,6 +2817,14 @@ applications.post('/', async (c) => {
   // マンションは必須（画面の確認をすり抜けた場合もここで止める）
   if (!mansionId && !(fromMotoukeId && motoukeSource?.mansion_id)) {
     return c.redirect('/applications/new?error=mansion_required')
+  }
+
+  // 見積書はPDFのみ（これからの分。拡張子 .pdf / .PDF）
+  {
+    const est = body.estimate as File | undefined
+    if (est && typeof est === 'object' && est.size > 0 && !/\.pdf$/i.test(est.name || '')) {
+      return c.redirect('/applications/new?error=estimate_pdf_only')
+    }
   }
 
   // 元請: 見積書必須チェック
@@ -5056,6 +5085,14 @@ applications.post('/:id/resubmit', async (c) => {
       if (!hasCommission) {
         return c.redirect(`/applications/new?resubmit_id=${id}&error=fee_required`)
       }
+    }
+  }
+
+  // 見積書はPDFのみ（新しく選んだファイルだけ確かめる。元申請から引き継いだ見積書はそのまま）
+  {
+    const est = body.estimate as File | undefined
+    if (est && typeof est === 'object' && est.size > 0 && !/\.pdf$/i.test(est.name || '')) {
+      return c.redirect(`/applications/new?resubmit_id=${id}&error=estimate_pdf_only`)
     }
   }
 
