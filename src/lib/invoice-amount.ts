@@ -283,10 +283,16 @@ function escHtml(v: any): string {
 }
 
 // 一覧に出す業者名の表示（長い名前は途中で切り、マウスを乗せると全部見える）
+// 表示用に短くする：「株式会社」→「㈱」（前後の空白も詰める）。保存している名前はそのまま
+export function shortVendor(name: any): string {
+  return String(name ?? '').replace(/[\s\u3000]*株式会社[\s\u3000]*/g, '㈱').trim()
+}
+
 export function vendorCell(name: any, status?: any, maxW = 'max-w-[170px]'): string {
   if (name) {
     const note = status === 'manual' ? '（手で入力）' : ''
-    return `<span class="inline-block ${maxW} truncate align-bottom" title="${escHtml(name)}${note}">${escHtml(name)}</span>`
+    // 画面には短い形（㈱）で出し、マウスを乗せると正式な名前が見える
+    return `<span class="inline-block ${maxW} truncate align-bottom" title="${escHtml(name)}${note}">${escHtml(shortVendor(name))}</span>`
   }
   if (status === 'reading') return '<span class="text-[11px] text-gray-400" title="請求書から業者名を読み取っています">読取中…</span>'
   if (status === 'failed') return '<span class="text-gray-300" title="請求書から業者名を読み取れませんでした">－</span>'
