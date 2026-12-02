@@ -357,7 +357,7 @@ inbox.get('/', async (c) => {
                 ${(items.results as any[]).map(item => {
                   const files = inboxFiles(item)
                   return `
-                  <tr class="inbox-row cursor-pointer" data-href="/inbox/${item.id}" title="クリックで受付の詳細を開く（Ctrlキーを押しながらで別のタブ）">
+                  <tr class="inbox-row cursor-pointer" data-href="${item.status === 'applied' && item.application_id ? `/applications/${item.application_id}` : `/inbox/${item.id}`}" title="${item.status === 'applied' && item.application_id ? 'クリックで申請詳細を開く' : 'クリックで受付の詳細を開く'}（Ctrlキーを押しながらで別のタブ）">
                     <td class="px-2 py-1.5 text-xs text-gray-600 whitespace-nowrap" title="登録: ${esc(item.registered_by_name || '-')}">${fmtJst(item.created_at)}<span class="ml-1 text-[11px] text-gray-400">${esc(String(item.registered_by_name || '').split(/[\s\u3000]/)[0])}</span></td>
                     <td class="px-2 py-1.5">
                       <div class="flex items-baseline gap-2 min-w-0">

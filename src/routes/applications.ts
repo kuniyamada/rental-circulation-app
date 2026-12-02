@@ -23,6 +23,54 @@ function previewBtn(url: string, name: string, label = '👁 確認', cls = 'inl
 }
 
 
+// 添付ファイルを画面の中にそのまま表示する（PDF・画像）。複数あればタブで切り替え
+const ATT_LABELS: Record<string, string> = { invoice1: '請求書①', invoice2: '請求書②', invoice3: '請求書③', invoice4: '請求書④', invoice5: '請求書⑤', invoice6: '請求書⑥', other1: '添付資料①', other2: '添付資料②', kumiai_invoice: '管理組合宛請求書', estimate: '見積書' }
+function inlineAttachmentViewer(atts: any[], vid: string): string {
+  const order = (t: string) => t.startsWith('invoice') ? 0 : t === 'kumiai_invoice' ? 1 : t === 'estimate' ? 2 : 3
+  const list = atts
+    .filter((a: any) => /\.(pdf|jpe?g|png|gif|webp)$/i.test(String(a.file_name || '')))
+    .sort((a: any, b: any) => order(String(a.file_type)) - order(String(b.file_type)) || String(a.file_type).localeCompare(String(b.file_type)))
+  if (list.length === 0) return ''
+  const items = list.map((a: any) => ({
+    url: `/files/${a.id}`,
+    label: ATT_LABELS[a.file_type] || a.file_type,
+    name: String(a.file_name || ''),
+    img: !/\.pdf$/i.test(String(a.file_name || '')),
+  }))
+  const first = items[0]
+  return `
+      <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-4" id="${vid}">
+        <div class="flex flex-wrap items-center gap-2 mb-3">
+          <h3 class="font-semibold text-gray-800 mr-1">📄 添付の中身</h3>
+          ${items.length > 1 ? items.map((it, i) => `<button type="button" class="att-view-tab text-xs px-3 py-1.5 rounded-md border ${i === 0 ? 'bg-[#396999] text-white border-[#396999]' : 'bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]'}" data-url="${escAttr(it.url)}" data-img="${it.img ? '1' : ''}" data-name="${escAttr(it.name)}" title="${escAttr(it.name)}">${escAttr(it.label)}</button>`).join('') : `<span class="text-xs text-gray-500 truncate">${escAttr(first.label)}：${escAttr(first.name)}</span>`}
+          <a href="${escAttr(first.url)}" target="_blank" class="att-view-open ml-auto text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a>
+        </div>
+        <div class="att-view-box border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 80vh; min-height: 480px;">
+          <iframe class="att-view-frame w-full h-full ${first.img ? 'hidden' : ''}" src="${first.img ? 'about:blank' : escAttr(first.url)}" title="添付の中身"></iframe>
+          <div class="att-view-imgwrap w-full h-full overflow-auto ${first.img ? '' : 'hidden'}"><img class="att-view-img max-w-full mx-auto" src="${first.img ? escAttr(first.url) : ''}" alt="添付画像"></div>
+        </div>
+        ${items.length > 1 ? `
+        <script>
+          (function () {
+            var root = document.getElementById('${vid}')
+            if (!root) return
+            var frame = root.querySelector('.att-view-frame'), wrap = root.querySelector('.att-view-imgwrap'), img = root.querySelector('.att-view-img'), open = root.querySelector('.att-view-open')
+            root.querySelectorAll('.att-view-tab').forEach(function (b) {
+              b.addEventListener('click', function () {
+                root.querySelectorAll('.att-view-tab').forEach(function (x) { x.className = x.className.replace('bg-[#396999] text-white border-[#396999]', 'bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]') })
+                b.className = b.className.replace('bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]', 'bg-[#396999] text-white border-[#396999]')
+                var u = b.getAttribute('data-url')
+                if (b.getAttribute('data-img')) { frame.classList.add('hidden'); frame.src = 'about:blank'; wrap.classList.remove('hidden'); img.src = u }
+                else { wrap.classList.add('hidden'); img.src = ''; frame.classList.remove('hidden'); frame.src = u }
+                open.href = u
+              })
+            })
+          })()
+        </script>` : ''}
+      </div>`
+}
+
+
 // ============================================================
 // 申請一覧の「進捗」表示
 //   ✓確認済（うすい色の札） → ⏳今の確認待ち（枠付き・太字） → ○まだ先
@@ -3284,6 +3332,7 @@ applications.get('/:id', async (c) => {
       </div>
       ` : ''
       })()}
+      ${inlineAttachmentViewer((attachments.results as any[]).filter((a: any) => !(a.file_type === 'kumiai_invoice' && app.payment_target === 'td' && app.td_type === 'motouke' && !motoukeSourceA)), 'detailAttViewer')}
 
       <!-- 差し戻し情報（差し戻し中または差し戻し再申請の場合） -->
       ${(app.status === 'returned' || app.returned_reason) ? `
@@ -3633,6 +3682,7 @@ applications.get('/:id/review/:stepId', async (c) => {
           </div>
         ` : ''}
       </div>
+      ${inlineAttachmentViewer((attachments.results as any[]).filter((a: any) => a.file_type !== 'kumiai_invoice'), 'reviewAttViewer')}
 
       <!-- 差し戻し理由・再申請理由（再申請の場合のみ表示） -->
       ${app.returned_reason ? `
