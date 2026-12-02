@@ -11,6 +11,7 @@ import { maybeSyncAssignees } from '../lib/assignee-sync'
 import { registerEstimate } from '../lib/estimate-ledger'
 import { deleteTestApplication } from '../lib/app-delete'
 import { ocrConfigured, ocrAmount, readAppAmount, catchUpInBackground, yenCell } from '../lib/invoice-amount'
+import { inboxFiles } from '../lib/inbox-files'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
 const applications = new Hono<{ Bindings: Bindings }>()
@@ -69,6 +70,91 @@ function inlineAttachmentViewer(atts: any[], vid: string): string {
           })()
         </script>` : ''}
       </div>`
+}
+
+
+// 新規申請・再申請の画面：添付の中身をその場で表示（受付・元申請から引き継いだファイル＋自分で選んだファイル）
+type PreFile = { slot: string; label: string; url: string; name: string }
+function newAppFileViewer(pre: PreFile[]): string {
+  const list = pre.filter(p => /\.(pdf|jpe?g|png|gif|webp)$/i.test(String(p.name || '')))
+  return `
+          <div id="newAppFileViewer" class="${list.length ? '' : 'hidden'} border border-gray-200 rounded-lg p-3 bg-white">
+            <div class="flex flex-wrap items-center gap-2 mb-2">
+              <span class="text-sm font-semibold text-gray-700">📄 添付の中身</span>
+              <span id="nafvTabs" class="flex flex-wrap gap-1.5"></span>
+              <a id="nafvOpen" href="#" target="_blank" class="ml-auto text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a>
+            </div>
+            <div class="border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 70vh; min-height: 420px;">
+              <iframe id="nafvFrame" class="w-full h-full" title="添付の中身"></iframe>
+              <div id="nafvImgWrap" class="hidden w-full h-full overflow-auto"><img id="nafvImg" class="max-w-full mx-auto" alt="添付画像"></div>
+            </div>
+          </div>
+          <script>
+            (function () {
+              var PRE = ${JSON.stringify(list).replace(/</g, '\\u003c')}
+              var LABEL = { invoice1: '請求書①', invoice2: '請求書②', invoice3: '請求書③', invoice4: '請求書④', invoice5: '請求書⑤', invoice6: '請求書⑥', other1: '添付資料①', other2: '添付資料②', estimate: '見積書' }
+              var ORDER = ['invoice1', 'invoice2', 'invoice3', 'invoice4', 'invoice5', 'invoice6', 'estimate', 'other1', 'other2']
+              var local = {}
+              var cur = null
+              var box = document.getElementById('newAppFileViewer'), tabs = document.getElementById('nafvTabs')
+              var frame = document.getElementById('nafvFrame'), wrap = document.getElementById('nafvImgWrap'), img = document.getElementById('nafvImg'), open = document.getElementById('nafvOpen')
+              var ON = 'bg-[#396999] text-white border-[#396999]', OFF = 'bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]'
+              function isImg(n) { n = String(n || '').toLowerCase(); return n.endsWith('.jpg') || n.endsWith('.jpeg') || n.endsWith('.png') || n.endsWith('.gif') || n.endsWith('.webp') }
+              function readable(n) { return isImg(n) || String(n || '').toLowerCase().endsWith('.pdf') }
+              function items() {
+                Object.keys(local).forEach(function (s) {
+                  var el = document.getElementById(s + 'Input')
+                  if (!el || !el.files || !el.files[0]) { try { URL.revokeObjectURL(local[s].url) } catch (e) {} delete local[s] }
+                })
+                var out = [], seen = {}
+                PRE.forEach(function (p) {
+                  if (local[p.slot]) { out.push({ key: p.slot, label: (LABEL[p.slot] || p.label) + '（選んだファイル）', url: local[p.slot].url, name: local[p.slot].name }); seen[p.slot] = 1 }
+                  else out.push({ key: p.slot, label: p.label, url: p.url, name: p.name })
+                })
+                Object.keys(local).forEach(function (s) { if (!seen[s]) out.push({ key: s, label: (LABEL[s] || s) + '（選んだファイル）', url: local[s].url, name: local[s].name }) })
+                out.sort(function (a, b) { var x = ORDER.indexOf(a.key), y = ORDER.indexOf(b.key); return (x < 0 ? 99 : x) - (y < 0 ? 99 : y) })
+                return out
+              }
+              function show(it) {
+                if (isImg(it.name)) { frame.classList.add('hidden'); wrap.classList.remove('hidden'); if (img.getAttribute('src') !== it.url) img.src = it.url }
+                else { wrap.classList.add('hidden'); frame.classList.remove('hidden'); if (frame.getAttribute('src') !== it.url) frame.src = it.url }
+                open.href = it.url
+              }
+              function render() {
+                var list = items()
+                if (!list.length) { box.classList.add('hidden'); return }
+                box.classList.remove('hidden')
+                var sel = list.filter(function (x) { return x.key === cur })[0] || list[0]
+                cur = sel.key
+                tabs.innerHTML = ''
+                list.forEach(function (it) {
+                  var b = document.createElement('button')
+                  b.type = 'button'
+                  b.className = 'text-xs px-3 py-1.5 rounded-md border ' + (it.key === cur ? ON : OFF)
+                  b.textContent = it.label
+                  b.title = it.name
+                  b.addEventListener('click', function () { cur = it.key; render() })
+                  tabs.appendChild(b)
+                })
+                show(sel)
+              }
+              // 自分でファイルを選んだら、その中身を表示する
+              document.addEventListener('change', function (e) {
+                var t = e.target
+                if (!t || t.type !== 'file' || !t.id || t.id.slice(-5) !== 'Input' || !t.closest || !t.closest('#appForm')) return
+                var slot = t.id.slice(0, -5)
+                if (local[slot]) { try { URL.revokeObjectURL(local[slot].url) } catch (err) {} delete local[slot] }
+                if (t.files && t.files[0] && readable(t.files[0].name)) { local[slot] = { url: URL.createObjectURL(t.files[0]), name: t.files[0].name }; cur = slot }
+                render()
+              })
+              // 請求書の欄を削除したら表示も消す
+              document.addEventListener('click', function (e) {
+                var b = e.target && e.target.closest && e.target.closest('button')
+                if (b && String(b.getAttribute('onclick') || '').indexOf('removeInvoiceSlot') >= 0) setTimeout(render, 0)
+              })
+              render()
+            })()
+          </script>`
 }
 
 
@@ -1181,6 +1267,19 @@ applications.get('/new', async (c) => {
               ＋ 請求書を追加
             </button>
           </div>
+
+          ${(() => {
+            // 添付の中身をその場で表示（受付から→受付のPDF、元請B→管理組合宛請求書、再申請→元申請の添付）
+            const pre: PreFile[] = []
+            if (inboxData) {
+              for (const f of inboxFiles(inboxData)) pre.push({ slot: f.n === 1 ? 'invoice1' : f.n === 2 ? 'other1' : 'other2', label: f.n === 1 ? '請求書' : f.n === 2 ? 'その他資料①' : 'その他資料②', url: `/inbox/${inboxData.id}/download?n=${f.n}`, name: f.name })
+            } else if (motoukeKumiaiAtt) {
+              pre.push({ slot: 'invoice1', label: '請求書①（管理組合宛）', url: `/applications/files/${motoukeKumiaiAtt.id}`, name: motoukeKumiaiAtt.file_name })
+            } else {
+              for (const a of (resubmitAttachments as any[]).filter((a: any) => a.file_type !== 'kumiai_invoice')) pre.push({ slot: a.file_type, label: ATT_LABELS[a.file_type] || a.file_type, url: `/applications/files/${a.id}`, name: a.file_name })
+            }
+            return newAppFileViewer(pre)
+          })()}
 
           ${(() => {
             // 請求金額（税込）：受付から→受付で読んだ金額、再申請→元申請の金額、それ以外は請求書①を選ぶとAIが読み取る
