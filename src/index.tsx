@@ -752,6 +752,23 @@ app.route('/inbox', inbox)
 // ===== 自動リマインド（① 受付後の申請リマインド ＋ ② 承認者リマインド）=====
 // 毎朝 8:00（日本時間）に webapp-backup-worker の予定実行から呼ばれる（合言葉 REMINDER_TOKEN 必須）
 // 日曜・祝日・年末年始（12/29〜1/4）は送らない。間隔は「実際に送った日から N日後」
+// 請求金額の読み取りだけを動かす（お知らせは送らない）。合言葉は自動リマインドと同じ REMINDER_TOKEN
+//   ?n=件数（1〜10、既定5）。まだ読んでいない「今動いている分」を新しい順に読む
+app.get('/api/cron/amounts', async (c) => {
+  const expected = (c.env as any).REMINDER_TOKEN as string | undefined
+  const given = c.req.header('X-Reminder-Token') || c.req.query('token') || ''
+  if (!expected || given !== expected) return c.json({ error: 'unauthorized' }, 401)
+  const { ocrConfigured, catchUpAmounts } = await import('./lib/invoice-amount')
+  if (!ocrConfigured(c.env)) return c.json({ ok: false, error: '読み取りの設定（OCR_API_URL / OCR_TOKEN）がありません' })
+  const n = Math.min(10, Math.max(1, parseInt(c.req.query('n') || '5') || 5))
+  const done = await catchUpAmounts(c.env, n)
+  const left = await c.env.DB.prepare(`
+    SELECT (SELECT COUNT(*) FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL AND amount_status IS NULL)
+         + (SELECT COUNT(*) FROM applications a WHERE a.status IN ('circulating', 'on_hold', 'returned') AND a.amount_status IS NULL
+              AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')) AS n`).first() as any
+  return c.json({ ok: true, read: done, left: left?.n ?? null })
+})
+
 app.get('/api/cron/reminders', async (c) => {
   const expected = (c.env as any).REMINDER_TOKEN as string | undefined
   const given = c.req.header('X-Reminder-Token') || c.req.query('token') || ''
