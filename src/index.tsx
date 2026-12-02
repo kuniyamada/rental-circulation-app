@@ -756,16 +756,17 @@ app.get('/api/cron/amounts', async (c) => {
   const okTokens = [(c.env as any).REMINDER_TOKEN, (c.env as any).AMOUNT_TOKEN].filter(Boolean) as string[]
   const given = c.req.header('X-Reminder-Token') || c.req.query('token') || ''
   if (!given || !okTokens.includes(given)) return c.json({ error: 'unauthorized' }, 401)
-  const { ocrConfigured, catchUpAmounts } = await import('./lib/invoice-amount')
+  const { ocrConfigured, catchUpAmounts, copyAmountsFromSuccessors, countUnreadApps } = await import('./lib/invoice-amount')
   if (!ocrConfigured(c.env)) return c.json({ ok: false, error: '読み取りの設定（OCR_API_URL / OCR_TOKEN）がありません' })
+  // scope=all: 完了・取り下げなども含める（テスト申請は除く）
+  const all = c.req.query('scope') === 'all'
   const n = Math.min(10, Math.max(1, parseInt(c.req.query('n') || '5') || 5))
-  const done = await catchUpAmounts(c.env, n)
-  const left = await c.env.DB.prepare(`
-    SELECT (SELECT COUNT(*) FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL AND amount_status IS NULL)
-         + (SELECT COUNT(*) FROM applications a WHERE a.status IN ('circulating', 'on_hold', 'returned') AND a.amount_status IS NULL
-              AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status = 'returned')
-              AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')) AS n`).first() as any
-  return c.json({ ok: true, read: done, left: left?.n ?? null })
+  const copiedBefore = await copyAmountsFromSuccessors(c.env.DB)
+  const done = await catchUpAmounts(c.env, n, { all })
+  const copied = copiedBefore + await copyAmountsFromSuccessors(c.env.DB)
+  const inboxLeft = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM invoice_inbox WHERE status = 'pending' AND attachment_key IS NOT NULL AND amount_status IS NULL`).first() as any
+  const left = Number(inboxLeft?.n || 0) + await countUnreadApps(c.env.DB, all)
+  return c.json({ ok: true, read: done, copied, left })
 })
 
 app.get('/api/cron/reminders', async (c) => {

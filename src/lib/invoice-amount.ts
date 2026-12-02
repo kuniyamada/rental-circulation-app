@@ -85,6 +85,20 @@ export async function readAppAmount(env: any, appId: number): Promise<void> {
   const claim = await db.prepare(`UPDATE applications SET amount_status = 'reading', amount_read_at = datetime('now') WHERE id = ? AND ${CLAIM_COND}`).bind(appId).run()
   if (!claim.meta.changes) return
   const att = await db.prepare(`SELECT file_key, file_name FROM attachments WHERE application_id = ? AND file_type = 'invoice1' ORDER BY id DESC LIMIT 1`).bind(appId).first() as any
+  // 同じ請求書ファイルをすでに読んだ申請・受付があれば、その金額を使う（読み取り料金がかからない）
+  if (att?.file_key) {
+    const same = await db.prepare(`
+      SELECT invoice_amount AS amt, amount_status AS st FROM applications a
+        WHERE a.id <> ?1 AND a.invoice_amount IS NOT NULL AND a.amount_status IN ('ok', 'manual')
+          AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1' AND t.file_key = ?2)
+      UNION ALL
+      SELECT invoice_amount, amount_status FROM invoice_inbox WHERE attachment_key = ?2 AND invoice_amount IS NOT NULL AND amount_status IN ('ok', 'manual')
+      LIMIT 1`).bind(appId, att.file_key).first() as any
+    if (same?.amt != null) {
+      await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`).bind(same.amt, same.st, appId).run()
+      return
+    }
+  }
   const r = att?.file_key ? await ocrR2(env, att.file_key, att.file_name || 'invoice.pdf') : { amount: null, error: '請求書①がありません' }
   if (r.error) console.error('[amount] app', appId, r.error)
   await db.prepare(`UPDATE applications SET invoice_amount = ?, amount_status = ? WHERE id = ? AND amount_status = 'reading'`)
@@ -93,7 +107,35 @@ export async function readAppAmount(env: any, appId: number): Promise<void> {
 
 // まだ読んでいない「今動いている分」を少しずつ読む（画面を開いたついでに裏で動かす）
 //   対象：未申請の受付／回覧中・保留・差し戻しの申請（差し戻しは後続の再申請が無いものだけ）
-export async function catchUpAmounts(env: any, limit = 2): Promise<number> {
+// 差し戻し後に再申請済の申請は、再申請した新しい申請の金額を写す（読み取り料金がかからない。何代か続く場合もたどる）
+export async function copyAmountsFromSuccessors(db: D1Database): Promise<number> {
+  let total = 0
+  for (let i = 0; i < 5; i++) {
+    const r = await db.prepare(`
+      UPDATE applications SET
+        invoice_amount = (SELECT s.invoice_amount FROM applications s WHERE s.original_application_id = applications.id AND s.invoice_amount IS NOT NULL ORDER BY s.id DESC LIMIT 1),
+        amount_status = (SELECT s.amount_status FROM applications s WHERE s.original_application_id = applications.id AND s.invoice_amount IS NOT NULL ORDER BY s.id DESC LIMIT 1)
+      WHERE amount_status IS NULL AND status IN ('returned', 'rejected')
+        AND EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = applications.id AND s.invoice_amount IS NOT NULL)`).run()
+    const n = r.meta.changes || 0
+    total += n
+    if (!n) break
+  }
+  return total
+}
+
+// まだ読んでいない申請の件数（opts.all=true なら完了・取り下げも含む。テスト申請・再申請済の差し戻しは数えない）
+export async function countUnreadApps(db: D1Database, all: boolean): Promise<number> {
+  const row = await db.prepare(`
+    SELECT COUNT(*) AS n FROM applications a
+    WHERE ${all ? "a.status <> 'draft' AND COALESCE(a.is_test, 0) = 0" : "a.status IN ('circulating', 'on_hold', 'returned')"}
+      AND a.amount_status IS NULL
+      AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status IN ('returned', 'rejected'))
+      AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')`).first() as any
+  return Number(row?.n || 0)
+}
+
+export async function catchUpAmounts(env: any, limit = 2, opts: { all?: boolean } = {}): Promise<number> {
   if (!ocrConfigured(env)) return 0
   const db = env.DB as D1Database
   const stuck = `(amount_status IS NULL OR (amount_status = 'reading' AND (amount_read_at IS NULL OR amount_read_at < datetime('now', '-10 minutes'))))`
@@ -105,9 +147,9 @@ export async function catchUpAmounts(env: any, limit = 2): Promise<number> {
   if (done >= limit) return done
   const appRows = ((await db.prepare(`
     SELECT a.id FROM applications a
-    WHERE a.status IN ('circulating', 'on_hold', 'returned')
+    WHERE ${opts.all ? "a.status <> 'draft' AND COALESCE(a.is_test, 0) = 0" : "a.status IN ('circulating', 'on_hold', 'returned')"}
       AND ${stuck.replace(/amount_/g, 'a.amount_')}
-      AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status = 'returned')
+      AND NOT EXISTS (SELECT 1 FROM applications s WHERE s.original_application_id = a.id AND a.status IN ('returned', 'rejected'))
       AND EXISTS (SELECT 1 FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1')
     ORDER BY a.id DESC LIMIT ?`).bind(limit - done).all()).results || []) as any[]
   await Promise.all(appRows.map(r => readAppAmount(env, r.id)))
