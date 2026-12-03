@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getSessionUser, getSessionIdFromCookie, generateApplicationNumber } from '../lib/auth'
-import { layout, statusBadge, paymentLabel } from './layout'
+import { layout, statusBadge, paymentLabel, pdfZoomBar } from './layout'
 import { buildMailSubject, buildMailBody, sendMail, sendMailDetailed } from '../lib/mail'
 import { logNotify } from '../lib/notify-log'
 import { jst, jstToday } from '../lib/notify-log'
@@ -42,15 +42,16 @@ function inlineAttachmentViewer(atts: any[], vid: string): string {
   }))
   const first = items[0]
   return `
-      <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-4" id="${vid}">
+      <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-4" id="${vid}" data-pdfwide>
         <div class="flex flex-wrap items-center gap-2 mb-3">
           <h3 class="font-semibold text-gray-800 mr-1">📄 添付の中身</h3>
           ${items.length > 1 ? items.map((it, i) => `<button type="button" class="att-view-tab text-xs px-3 py-1.5 rounded-md border ${i === 0 ? 'bg-[#396999] text-white border-[#396999]' : 'bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]'}" data-url="${escAttr(it.url)}" data-img="${it.img ? '1' : ''}" data-name="${escAttr(it.name)}" title="${escAttr(it.name)}">${escAttr(it.label)}</button>`).join('') : `<span class="text-xs text-gray-500 truncate">${escAttr(first.label)}：${escAttr(first.name)}</span>`}
-          <a href="${escAttr(first.url)}" target="_blank" class="att-view-open ml-auto text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a>
+          <span class="ml-auto flex items-center gap-3">${pdfZoomBar()}
+          <a href="${escAttr(first.url)}" target="_blank" class="att-view-open text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a></span>
         </div>
-        <div class="att-view-box border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 80vh; min-height: 480px;">
-          <iframe class="att-view-frame w-full h-full ${first.img ? 'hidden' : ''}" src="${first.img ? 'about:blank' : escAttr(first.url)}" title="添付の中身"></iframe>
-          <div class="att-view-imgwrap w-full h-full overflow-auto ${first.img ? '' : 'hidden'}"><img class="att-view-img max-w-full mx-auto" src="${first.img ? escAttr(first.url) : ''}" alt="添付画像"></div>
+        <div class="att-view-box border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 85vh; min-height: 480px;">
+          <iframe class="att-view-frame w-full h-full ${first.img ? 'hidden' : ''}" ${first.img ? '' : `data-base="${escAttr(first.url)}"`} title="添付の中身"></iframe>
+          <div class="att-view-imgwrap w-full h-full overflow-auto ${first.img ? '' : 'hidden'}"><img class="att-view-img max-w-full mx-auto" data-zoomimg src="${first.img ? escAttr(first.url) : ''}" alt="添付画像"></div>
         </div>
         ${items.length > 1 ? `
         <script>
@@ -64,7 +65,7 @@ function inlineAttachmentViewer(atts: any[], vid: string): string {
                 b.className = b.className.replace('bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]', 'bg-[#396999] text-white border-[#396999]')
                 var u = b.getAttribute('data-url')
                 if (b.getAttribute('data-img')) { frame.classList.add('hidden'); frame.src = 'about:blank'; wrap.classList.remove('hidden'); img.src = u }
-                else { wrap.classList.add('hidden'); img.src = ''; frame.classList.remove('hidden'); frame.src = u }
+                else { wrap.classList.add('hidden'); img.src = ''; frame.classList.remove('hidden'); PdfView.load(frame, u) }
                 open.href = u
               })
             })
@@ -79,15 +80,16 @@ type PreFile = { slot: string; label: string; url: string; name: string }
 function newAppFileViewer(pre: PreFile[]): string {
   const list = pre.filter(p => /\.(pdf|jpe?g|png|gif|webp)$/i.test(String(p.name || '')))
   return `
-          <div id="newAppFileViewer" class="${list.length ? '' : 'hidden'} border border-gray-200 rounded-lg p-3 bg-white">
+          <div id="newAppFileViewer" class="${list.length ? '' : 'hidden'} border border-gray-200 rounded-lg p-3 bg-white" data-pdfwide>
             <div class="flex flex-wrap items-center gap-2 mb-2">
               <span class="text-sm font-semibold text-gray-700">📄 添付の中身</span>
               <span id="nafvTabs" class="flex flex-wrap gap-1.5"></span>
-              <a id="nafvOpen" href="#" target="_blank" class="ml-auto text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a>
+              <span class="ml-auto flex items-center gap-3">${pdfZoomBar()}
+              <a id="nafvOpen" href="#" target="_blank" class="text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a></span>
             </div>
-            <div class="border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 70vh; min-height: 420px;">
+            <div class="border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 80vh; min-height: 420px;">
               <iframe id="nafvFrame" class="w-full h-full" title="添付の中身"></iframe>
-              <div id="nafvImgWrap" class="hidden w-full h-full overflow-auto"><img id="nafvImg" class="max-w-full mx-auto" alt="添付画像"></div>
+              <div id="nafvImgWrap" class="hidden w-full h-full overflow-auto"><img id="nafvImg" class="max-w-full mx-auto" data-zoomimg alt="添付画像"></div>
             </div>
           </div>
           <script>
@@ -118,13 +120,15 @@ function newAppFileViewer(pre: PreFile[]): string {
               }
               function show(it) {
                 if (isImg(it.name)) { frame.classList.add('hidden'); wrap.classList.remove('hidden'); if (img.getAttribute('src') !== it.url) img.src = it.url }
-                else { wrap.classList.add('hidden'); frame.classList.remove('hidden'); if (frame.getAttribute('src') !== it.url) frame.src = it.url }
+                else { wrap.classList.add('hidden'); frame.classList.remove('hidden'); if (frame.getAttribute('data-base') !== it.url || !frame.getAttribute('src')) PdfView.load(frame, it.url) }
                 open.href = it.url
               }
               function render() {
                 var list = items()
                 if (!list.length) { box.classList.add('hidden'); return }
+                var wasHidden = box.classList.contains('hidden')
                 box.classList.remove('hidden')
+                if (wasHidden) PdfView.widen()
                 var sel = list.filter(function (x) { return x.key === cur })[0] || list[0]
                 cur = sel.key
                 tabs.innerHTML = ''

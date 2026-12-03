@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getSessionUser, getSessionIdFromCookie } from '../lib/auth'
-import { layout } from './layout'
+import { layout, pdfZoomBar } from './layout'
 import { sendMail, sendMailDetailed, buildInboxNotificationBody, buildInboxBulkNotificationBody } from '../lib/mail'
 import { logNotify, NOTIFY_TYPE_LABEL, CHANNEL_LABEL, fmtJst } from '../lib/notify-log'
 import { sendLineWorksMessage, rowToConfig, type LineWorksConfigRow } from '../lib/lineworks'
@@ -694,8 +694,7 @@ inbox.get('/:id{[0-9]+}', async (c) => {
         <div class="ml-auto flex items-center gap-2 flex-wrap">${actions.join('')}</div>
       </div>
       ${dupBox}
-      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-4">
-        <div class="space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           <section id="inbox-info" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
             <h3 class="font-semibold text-gray-800 mb-2">受付の内容</h3>
             <dl>
@@ -714,23 +713,22 @@ inbox.get('/:id{[0-9]+}', async (c) => {
             <h3 class="font-semibold text-gray-800 mb-1">お知らせの履歴 <span class="text-xs font-normal text-gray-400">${logs.length}件</span></h3>
             <ul class="max-h-[420px] overflow-y-auto">${logItems}</ul>
           </section>
-        </div>
-        <section id="inbox-files" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+      </div>
+        <section id="inbox-files" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4" data-pdfwide>
           <div class="flex items-center gap-2 flex-wrap mb-2">
             <h3 class="font-semibold text-gray-800">添付PDF</h3>
             ${files.map(f => `<button type="button" data-n="${f.n}" onclick="showInboxPdf(${f.n})" class="inbox-pdf-tab text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-700 hover:bg-gray-50">${fileLabel(f.n)}：${esc(f.name.length > 22 ? f.name.slice(0, 21) + '…' : f.name)}</button>`).join('')}
-            ${files.length ? `<a id="inboxPdfNewTab" href="/inbox/${id}/download?n=${files[0].n}" target="_blank" class="ml-auto text-xs text-[#396999] hover:underline">🗗 別のタブで開く</a>` : ''}
+            ${files.length ? `<span class="ml-auto flex items-center gap-3">${pdfZoomBar()}<a id="inboxPdfNewTab" href="/inbox/${id}/download?n=${files[0].n}" target="_blank" class="text-xs text-[#396999] hover:underline">🗗 別のタブで開く</a></span>` : ''}
           </div>
           ${files.length
-            ? `<iframe id="inboxPdfFrame" src="/inbox/${id}/download?n=${files[0].n}" class="w-full rounded-lg border border-gray-200" style="height:75vh"></iframe>`
+            ? `<iframe id="inboxPdfFrame" data-base="/inbox/${id}/download?n=${files[0].n}" class="w-full rounded-lg border border-gray-200" style="height:85vh"></iframe>`
             : '<p class="text-sm text-gray-400">添付PDFはありません</p>'}
         </section>
-      </div>
     </div>
     <script>
       function showInboxPdf(n) {
         const url = '/inbox/${id}/download?n=' + n
-        const fr = document.getElementById('inboxPdfFrame'); if (fr) fr.src = url
+        const fr = document.getElementById('inboxPdfFrame'); if (fr) PdfView.load(fr, url)
         const nt = document.getElementById('inboxPdfNewTab'); if (nt) nt.href = url
         document.querySelectorAll('.inbox-pdf-tab').forEach(function(b) {
           const on = String(b.dataset.n) === String(n)

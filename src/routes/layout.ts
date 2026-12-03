@@ -152,6 +152,92 @@ export const SIDEBAR_CSS = `<style>
     }
   </script>`
 
+/** 添付PDFの表示：枠を画面の横幅いっぱいに広げ、「幅に合わせる」で表示。標準／大／特大を選べる（選んだ大きさは記憶）
+ *  - 広げる枠：data-pdfwide を付けた要素（右側の空きまで広げる）
+ *  - PDFの枠：iframe の data-base にファイルのURL。表示は PdfView.load(frame, url) で行う
+ *  - 画像：img に data-zoomimg
+ *  ※ この中では正規表現・バックスラッシュを使わない（テンプレートで消えるため） */
+export const PDF_VIEW_SCRIPT = `<script>
+  window.PdfView = (function () {
+    var F = { std: 1, lg: 1.25, xl: 1.5 }
+    function level() { try { var v = localStorage.getItem('pdfZoom'); return F[v] ? v : 'std' } catch (e) { return 'std' } }
+    function strip(u) { u = String(u || ''); var i = u.indexOf('#'); return i >= 0 ? u.slice(0, i) : u }
+    function urlFor(base, frame) {
+      var lv = level()
+      if (lv === 'std') return strip(base) + '#view=FitH'
+      var w = (frame && frame.clientWidth) || 800
+      return strip(base) + '#zoom=' + Math.max(50, Math.round((w - 40) / 8.16 * F[lv]))
+    }
+    function ready() { return document.readyState !== 'loading' }
+    function load(frame, base) {
+      if (!frame || !base) return
+      frame.setAttribute('data-base', base)
+      if (!ready()) return
+      frame.src = 'about:blank'
+      setTimeout(function () { frame.src = urlFor(base, frame) }, 30)
+    }
+    function styleImgs() {
+      var lv = level()
+      document.querySelectorAll('img[data-zoomimg]').forEach(function (img) {
+        if (lv === 'std') { img.style.width = ''; img.style.maxWidth = '' }
+        else { img.style.width = (F[lv] * 100) + '%'; img.style.maxWidth = 'none' }
+      })
+    }
+    function paintBars() {
+      var lv = level()
+      document.querySelectorAll('.pdf-zoom-btn').forEach(function (b) {
+        var on = b.getAttribute('data-z') === lv
+        b.classList.toggle('bg-[#396999]', on); b.classList.toggle('text-white', on); b.classList.toggle('border-[#396999]', on)
+        b.classList.toggle('bg-white', !on); b.classList.toggle('text-[#396999]', !on)
+      })
+    }
+    function reloadAll() {
+      document.querySelectorAll('iframe[data-base]').forEach(function (f) {
+        if (!f.classList.contains('hidden')) load(f, f.getAttribute('data-base'))
+      })
+    }
+    function setLevel(lv) { try { localStorage.setItem('pdfZoom', lv) } catch (e) {} paintBars(); styleImgs(); reloadAll() }
+    function widen() {
+      var main = document.querySelector('.main-area'); if (!main) return
+      var right = main.getBoundingClientRect().right - parseFloat(getComputedStyle(main).paddingRight || '0')
+      document.querySelectorAll('[data-pdfwide]').forEach(function (el) {
+        el.style.width = ''
+        if (el.offsetParent === null) return
+        var r = el.getBoundingClientRect()
+        var avail = Math.floor(right - r.left)
+        if (avail > r.width + 8) el.style.width = avail + 'px'
+      })
+    }
+    document.addEventListener('DOMContentLoaded', function () {
+      widen(); paintBars(); styleImgs()
+      document.querySelectorAll('iframe[data-base]').forEach(function (f) {
+        if (!f.classList.contains('hidden')) f.src = urlFor(f.getAttribute('data-base'), f)
+      })
+      var main = document.querySelector('.main-area')
+      if (main && window.ResizeObserver) {
+        var t = null, lastW = main.clientWidth
+        new ResizeObserver(function () {
+          clearTimeout(t)
+          t = setTimeout(function () {
+            if (Math.abs(main.clientWidth - lastW) < 4) return
+            lastW = main.clientWidth
+            widen()
+            if (level() !== 'std') reloadAll()
+          }, 250)
+        }).observe(main)
+      }
+    })
+    return { load: load, setLevel: setLevel, widen: widen, level: level }
+  })()
+</script>`
+
+/** 添付PDFの「表示の大きさ」ボタン（標準／大／特大） */
+export function pdfZoomBar(): string {
+  const b = (z: string, t: string, tip: string) =>
+    `<button type="button" class="pdf-zoom-btn text-xs px-2 py-1 rounded border border-[#AECBE5] bg-white text-[#396999] hover:opacity-90" data-z="${z}" title="${tip}" onclick="PdfView.setLevel('${z}')">${t}</button>`
+  return `<span class="inline-flex items-center gap-1 whitespace-nowrap"><span class="text-xs text-gray-500">表示の大きさ</span>${b('std', '標準', '枠の幅に合わせて表示します')}${b('lg', '大', '標準の1.25倍で表示します')}${b('xl', '特大', '標準の1.5倍で表示します')}</span>`
+}
+
 /** PC用：左メニューを隠す／表示するボタン（上部バーの左に置く） */
 export function sidebarCollapseBtn(): string {
   return `<button type="button" onclick="toggleSidebarCollapse()" title="左のメニューをアイコンだけの細い帯にたたんで、画面を広く使えます（もう一度押すと元に戻ります）"
@@ -331,6 +417,7 @@ export function layout(title: string, content: string, user: any): string {
   <meta name="theme-color" content="#396999">
   <script src="https://cdn.tailwindcss.com"></script>
   ${SIDEBAR_CSS}
+  ${PDF_VIEW_SCRIPT}
 </head>
 <body class="bg-gray-50 min-h-screen">
   <!-- ヘッダー -->
