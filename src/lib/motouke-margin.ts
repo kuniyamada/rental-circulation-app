@@ -20,6 +20,12 @@ export const MOTOUKE_TARGET_WHERE = `
 
 type Need = { appId: number; kind: Kind; key: string; name: string }
 
+// 読むファイル：読み取り用PDFが付いていて、申請の添付がそのときのままならそちらを読む
+export function effectiveFile(attKey: any, attName: any, altKey: any, altName: any, altSrc: any): { key: string | null; name: string | null; alt: boolean } {
+  if (altKey && attKey && altSrc === attKey) return { key: String(altKey), name: altName ? String(altName) : 'file.pdf', alt: true }
+  return { key: attKey ? String(attKey) : null, name: attName ? String(attName) : null, alt: false }
+}
+
 // まだ読んでいない（または差し替えられた）ファイルの一覧
 async function findNeeds(db: D1Database): Promise<Need[]> {
   const rows = (await db.prepare(`
@@ -29,6 +35,7 @@ async function findNeeds(db: D1Database): Promise<Need[]> {
       (SELECT t.file_key FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'kumiai_invoice' ORDER BY t.id DESC LIMIT 1) AS k_key,
       (SELECT t.file_name FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'kumiai_invoice' ORDER BY t.id DESC LIMIT 1) AS k_name,
       mm.estimate_key, mm.estimate_status, mm.estimate_read_at, mm.kumiai_key, mm.kumiai_status, mm.kumiai_read_at,
+      mm.estimate_alt_key, mm.estimate_alt_name, mm.estimate_alt_src, mm.kumiai_alt_key, mm.kumiai_alt_name, mm.kumiai_alt_src,
       CASE WHEN mm.estimate_status = 'reading' AND mm.estimate_read_at < datetime('now', '-10 minutes') THEN 1 ELSE 0 END AS est_stuck,
       CASE WHEN mm.kumiai_status = 'reading' AND mm.kumiai_read_at < datetime('now', '-10 minutes') THEN 1 ELSE 0 END AS k_stuck
     FROM applications a
@@ -38,10 +45,12 @@ async function findNeeds(db: D1Database): Promise<Need[]> {
   `).all()).results as any[]
   const needs: Need[] = []
   for (const r of rows) {
-    if (r.est_key && r.estimate_status !== 'manual' && (r.est_key !== r.estimate_key || r.est_stuck))
-      needs.push({ appId: r.id, kind: 'estimate', key: r.est_key, name: r.est_name || 'estimate.pdf' })
-    if (r.k_key && r.kumiai_status !== 'manual' && (r.k_key !== r.kumiai_key || r.k_stuck))
-      needs.push({ appId: r.id, kind: 'kumiai', key: r.k_key, name: r.k_name || 'kumiai.pdf' })
+    const est = effectiveFile(r.est_key, r.est_name, r.estimate_alt_key, r.estimate_alt_name, r.estimate_alt_src)
+    const kum = effectiveFile(r.k_key, r.k_name, r.kumiai_alt_key, r.kumiai_alt_name, r.kumiai_alt_src)
+    if (est.key && r.estimate_status !== 'manual' && (est.key !== r.estimate_key || r.est_stuck))
+      needs.push({ appId: r.id, kind: 'estimate', key: est.key, name: est.name || 'estimate.pdf' })
+    if (kum.key && r.kumiai_status !== 'manual' && (kum.key !== r.kumiai_key || r.k_stuck))
+      needs.push({ appId: r.id, kind: 'kumiai', key: kum.key, name: kum.name || 'kumiai.pdf' })
   }
   return needs
 }
@@ -70,8 +79,17 @@ async function sameFileAmount(db: D1Database, n: Need): Promise<number | null> {
 
 // まだ読んでいない分を読む（読み取りAPIを呼ぶのは最大 limit 回）。読んだ（写した）件数を返す
 export async function readMotoukeMargins(env: any, limit = 3): Promise<number> {
+  return processNeeds(env, await findNeeds(env.DB as D1Database), limit)
+}
+
+// 1件の1項目だけ、今すぐ読む（読み取り用PDFを付けたとき）
+export async function readMotoukeOne(env: any, appId: number, kind: Kind): Promise<number> {
+  const needs = (await findNeeds(env.DB as D1Database)).filter((n) => n.appId === appId && n.kind === kind)
+  return processNeeds(env, needs, 1)
+}
+
+async function processNeeds(env: any, needs: Need[], limit: number): Promise<number> {
   const db = env.DB as D1Database
-  const needs = await findNeeds(db)
   let done = 0
   let calls = 0
   for (const n of needs) {
@@ -101,7 +119,7 @@ export async function readMotoukeMargins(env: any, limit = 3): Promise<number> {
     calls++
     const r = await ocrR2(env, n.key, n.name)
     await db.prepare(`UPDATE motouke_margins SET ${col}_amount = ?, ${col}_status = ?, ${col}_error = ?, updated_at = datetime('now') WHERE application_id = ? AND ${col}_status = 'reading' AND ${col}_key = ?`)
-      .bind(r.amount, r.amount != null ? 'ok' : 'failed', r.amount != null ? null : (r.error || '金額を読み取れませんでした'), n.appId, n.key).run()
+      .bind(r.amount, r.amount != null ? 'ok' : 'failed', r.amount != null ? null : (r.error === 'PDF・画像以外は読み取れません' ? 'PDF・画像以外（Excelなど）は読めません。PDFにしたものを付けてください' : (r.error || '金額を読み取れませんでした')), n.appId, n.key).run()
     done++
   }
   return done

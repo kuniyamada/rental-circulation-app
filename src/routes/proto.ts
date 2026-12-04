@@ -12,7 +12,7 @@ import { layout } from './layout'
 import { isProtoUser } from '../lib/proto-access'
 import { jst } from '../lib/notify-log'
 import { ocrConfigured } from '../lib/invoice-amount'
-import { MOTOUKE_TARGET_WHERE, readMotoukeMargins, countMotoukeUnread, saveMotoukeManual, resetMotoukeField } from '../lib/motouke-margin'
+import { MOTOUKE_TARGET_WHERE, readMotoukeMargins, readMotoukeOne, countMotoukeUnread, saveMotoukeManual, resetMotoukeField, effectiveFile } from '../lib/motouke-margin'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
 const proto = new Hono<{ Bindings: Bindings }>()
@@ -40,6 +40,7 @@ type Row = {
   vendor: number | null; vendorManual: boolean; estimate: number | null; estSt: string | null; kumiai: number | null; kSt: string | null
   sell: number | null; sellFrom: 'kumiai' | 'estimate' | null; profit: number | null; rate: number | null
   estAttId: number | null; kAttId: number | null; inv1AttId: number | null; bApp: { id: number; status: string } | null; note: string | null
+  estAlt: string | null; kAlt: string | null; estErr: string | null; kErr: string | null
   flags: string[]
 }
 
@@ -49,6 +50,9 @@ async function loadRows(db: D1Database): Promise<Row[]> {
       m.name AS mansion_name, m.mansion_number, u.name AS applicant,
       mm.vendor_amount, mm.vendor_amount_status, mm.estimate_amount, mm.estimate_status, mm.kumiai_amount, mm.kumiai_status, mm.note,
       (SELECT t.id FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'estimate' ORDER BY t.id DESC LIMIT 1) AS est_att,
+      (SELECT t.file_key FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'estimate' ORDER BY t.id DESC LIMIT 1) AS est_fkey,
+      (SELECT t.file_key FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'kumiai_invoice' ORDER BY t.id DESC LIMIT 1) AS k_fkey,
+      mm.estimate_alt_key, mm.estimate_alt_name, mm.estimate_alt_src, mm.kumiai_alt_key, mm.kumiai_alt_name, mm.kumiai_alt_src, mm.estimate_error, mm.kumiai_error,
       (SELECT t.id FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'kumiai_invoice' ORDER BY t.id DESC LIMIT 1) AS k_att,
       (SELECT t.id FROM attachments t WHERE t.application_id = a.id AND t.file_type = 'invoice1' ORDER BY t.id DESC LIMIT 1) AS inv1_att,
       (SELECT b.id FROM applications b WHERE b.original_application_id = a.id AND b.payment_target = 'kumiai' ORDER BY b.id DESC LIMIT 1) AS b_id,
@@ -80,6 +84,9 @@ async function loadRows(db: D1Database): Promise<Row[]> {
       vendor, vendorManual: r.vendor_amount != null, estimate, estSt: r.estimate_status, kumiai, kSt: r.kumiai_status,
       sell, sellFrom: sellFrom as any, profit, rate,
       estAttId: r.est_att, kAttId: r.k_att, inv1AttId: r.inv1_att, bApp: r.b_id ? { id: r.b_id, status: r.b_status } : null, note: r.note, flags,
+      estAlt: effectiveFile(r.est_fkey, null, r.estimate_alt_key, r.estimate_alt_name, r.estimate_alt_src).alt ? (r.estimate_alt_name || '読み取り用PDF') : null,
+      kAlt: effectiveFile(r.k_fkey, null, r.kumiai_alt_key, r.kumiai_alt_name, r.kumiai_alt_src).alt ? (r.kumiai_alt_name || '読み取り用PDF') : null,
+      estErr: r.estimate_error || null, kErr: r.kumiai_error || null,
     }
   })
 }
@@ -95,8 +102,49 @@ function amtCell(v: number | null, st: string | null, hasFile: boolean): string 
   }
   if (!hasFile) return '<span class="text-gray-300" title="ファイルがまだありません">ー</span>'
   if (st === 'reading') return '<span class="text-[11px] text-gray-400">読取中…</span>'
-  if (st === 'failed') return '<span class="text-[11px] text-red-500" title="読み取れませんでした。開いて入力してください">読めず</span>'
+  if (st === 'failed') return '<span class="text-[11px] text-red-500" title="読み取れませんでした。「確かめる・直す」で金額を入れるか、Excelなどのときは PDF にしたものを付けてください">読めず</span>'
   return '<span class="text-[11px] text-gray-400">未読</span>'
+}
+
+
+// 見積書・管理組合宛請求書が Excel などで読めないとき：PDFにしたものを「読み取り用」に付ける（申請の添付はそのまま）
+const ALT_KINDS: Record<string, { label: string; attType: string }> = {
+  estimate: { label: '当社の見積書', attType: 'estimate' },
+  kumiai: { label: '管理組合宛の請求書', attType: 'kumiai_invoice' },
+}
+function altSection(r: Row): string {
+  const box = (kind: 'estimate' | 'kumiai') => {
+    const k = ALT_KINDS[kind]
+    const hasFile = kind === 'estimate' ? !!r.estAttId : !!r.kAttId
+    const alt = kind === 'estimate' ? r.estAlt : r.kAlt
+    const err = kind === 'estimate' ? r.estErr : r.kErr
+    if (!hasFile) return `<div class="border border-gray-200 rounded-lg p-3 text-xs text-gray-400">${k.label}：申請にまだ添付がありません</div>`
+    return `
+      <div class="border ${err && !alt ? 'border-red-200 bg-red-50' : 'border-gray-200'} rounded-lg p-3 space-y-2">
+        <div class="text-sm font-semibold text-gray-700">${k.label}</div>
+        ${err && !alt ? `<p class="text-xs text-red-600">⚠ ${esc(err)}</p>` : ''}
+        ${alt ? `
+        <div class="flex items-center gap-2 flex-wrap text-xs">
+          <span class="text-gray-600">📎 読み取り用：</span>
+          <a href="/proto/motouke/${r.id}/alt/${kind}" target="_blank" class="text-[#396999] hover:underline break-all">${esc(alt)}</a>
+          <form method="POST" action="/proto/motouke/${r.id}/alt/${kind}/delete" onsubmit="return confirm('読み取り用PDFを外しますか？（申請の添付はそのままです）')">
+            <button class="px-2 py-0.5 bg-red-50 text-red-600 rounded hover:bg-red-100">✕ 外す</button>
+          </form>
+        </div>` : ''}
+        <form method="POST" action="/proto/motouke/${r.id}/alt/${kind}" enctype="multipart/form-data" class="flex items-center gap-2 flex-wrap">
+          <input type="file" name="file" accept=".pdf,application/pdf,image/*" required class="text-xs">
+          <button class="text-xs px-3 py-1.5 bg-[#396999] text-white rounded-lg hover:bg-[#2E5580] whitespace-nowrap">📎 ${alt ? '付け直して読み取る' : '付けて読み取る'}</button>
+        </form>
+      </div>`
+  }
+  return `
+    <section class="bg-white rounded-xl border border-gray-100 shadow-sm p-5 space-y-3">
+      <div>
+        <h3 class="text-sm font-bold text-gray-700">📎 Excel などで読み取れないとき</h3>
+        <p class="text-xs text-gray-500 mt-0.5">申請に付いている見積書・請求書が Excel などで読めないときは、PDF にしたものをここに付けると、そちらから金額を読み取ります。申請の添付ファイルは変わりません（この画面の中だけで使います）。</p>
+      </div>
+      <div class="grid md:grid-cols-2 gap-3">${box('estimate')}${box('kumiai')}</div>
+    </section>`
 }
 
 // ============================================================
@@ -212,7 +260,7 @@ proto.get('/motouke', async (c) => {
             <td class="px-3 py-2 max-w-[180px] truncate" title="${esc(r.vendor_name)}">${esc(r.vendor_name || '—')}</td>
             <td class="px-3 py-2 text-xs text-gray-600">${esc(r.account_item || '—')}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${amtCell(r.vendor, r.vendorManual ? 'manual' : null, true)}</td>
-            <td class="px-3 py-2 text-right whitespace-nowrap">${amtCell(r.estimate, r.estSt, !!r.estAttId)}</td>
+            <td class="px-3 py-2 text-right whitespace-nowrap">${amtCell(r.estimate, r.estSt, !!r.estAttId)}${r.estAlt ? '<span class="ml-0.5 text-[10px]" title="PDFにしたもの（読み取り用）から読みました">📎</span>' : ''}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap">${r.kumiai != null ? amtCell(r.kumiai, r.kSt, true) : r.estimate != null ? `<span class="text-[11px] text-gray-400" title="管理組合宛の請求書がまだ無い（読めていない）ので、見積額で仮計算しています">（見積で仮）</span>` : amtCell(null, r.kSt, !!r.kAttId)}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap tabular-nums font-semibold ${r.profit != null && r.profit < 0 ? 'text-red-600' : ''}">${r.profit != null ? yen(r.profit) : '—'}${r.sellFrom === 'estimate' ? '<span class="text-[10px] text-gray-400 ml-0.5">仮</span>' : ''}</td>
             <td class="px-3 py-2 text-right whitespace-nowrap tabular-nums">${r.rate != null ? r.rate.toFixed(1) + '%' : '—'}</td>
@@ -280,6 +328,10 @@ proto.get('/motouke/:id', async (c) => {
   const content = `
   <div class="max-w-3xl mx-auto space-y-4">
     <a href="/proto/motouke" class="text-sm text-gray-500 hover:underline">← 元請の利益一覧へ</a>
+    ${c.req.query('alt') === 'read' ? '<div class="bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm rounded-lg px-4 py-2">📎 PDFを付けて読み取りました。金額を確かめてください。</div>'
+      : c.req.query('alt') === 'later' ? '<div class="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-lg px-4 py-2">📎 PDFを付けました。読み取りはこのあと裏で行います（少しして開き直してください）。</div>'
+      : c.req.query('alt') === 'removed' ? '<div class="bg-gray-50 border border-gray-200 text-gray-700 text-sm rounded-lg px-4 py-2">読み取り用PDFを外しました。</div>'
+      : c.req.query('alt') === 'bad' ? '<div class="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-2">PDF・画像（10MBまで）を選んでください。</div>' : ''}
     <div class="bg-white rounded-xl border border-gray-100 shadow-sm p-5 space-y-4">
       <div>
         <h2 class="text-lg font-bold text-gray-800">${esc(r.application_number)} <span class="text-sm font-normal text-gray-500">${esc(STATUS_JA[r.status] || r.status)}</span></h2>
@@ -305,6 +357,7 @@ proto.get('/motouke/:id', async (c) => {
         </div>
       </form>
     </div>
+    ${altSection(r)}
     <script>
       document.querySelectorAll('.amt-input').forEach(function (el) {
         el.addEventListener('input', function () {
@@ -322,6 +375,72 @@ proto.get('/motouke/:id', async (c) => {
     </script>
   </div>`
   return c.html(layout('元請の利益一覧（試作）', content, user))
+})
+
+
+// 読み取り用PDFを付ける → すぐ読む
+proto.post('/motouke/:id/alt/:kind', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  const kind = c.req.param('kind')
+  const k = ALT_KINDS[kind]
+  if (!k) return c.notFound()
+  const db = c.env.DB
+  const exists = await db.prepare(`SELECT a.id FROM applications a WHERE a.id = ? AND ${MOTOUKE_TARGET_WHERE}`).bind(id).first()
+  if (!exists) return c.notFound()
+  const att = await db.prepare('SELECT file_key FROM attachments WHERE application_id = ? AND file_type = ? ORDER BY id DESC LIMIT 1').bind(id, k.attType).first() as any
+  if (!att?.file_key) return c.redirect(`/proto/motouke/${id}?alt=bad`)
+  const body = await c.req.parseBody() as any
+  const f = body.file
+  const name = String(f?.name || '')
+  const ext = (name.split('.').pop() || '').toLowerCase()
+  if (!f || typeof f !== 'object' || !f.size || f.size > 10 * 1024 * 1024 || !['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
+    return c.redirect(`/proto/motouke/${id}?alt=bad`)
+  }
+  const key = `proto/motouke/${id}/${kind}-${Date.now()}.${ext}`
+  await c.env.R2.put(key, await f.arrayBuffer(), { httpMetadata: { contentType: ext === 'pdf' ? 'application/pdf' : (f.type || 'application/octet-stream') } })
+  await db.prepare('INSERT OR IGNORE INTO motouke_margins (application_id) VALUES (?)').bind(id).run()
+  // 付けたら、そのPDFから読み直す（手で入れた金額も読み直しにする）
+  await db.prepare(`UPDATE motouke_margins SET ${kind}_alt_key = ?, ${kind}_alt_name = ?, ${kind}_alt_src = ?,
+      ${kind}_amount = NULL, ${kind}_status = NULL, ${kind}_key = NULL, ${kind}_error = NULL, updated_by = ?, updated_at = datetime('now')
+    WHERE application_id = ?`).bind(key, name.slice(0, 200), att.file_key, (c as any).get('user')?.real_uid || null, id).run()
+  let ok = false
+  if (ocrConfigured(c.env)) {
+    try {
+      await readMotoukeOne(c.env, id, kind as any)
+      const st = await db.prepare(`SELECT ${kind}_status AS st FROM motouke_margins WHERE application_id = ?`).bind(id).first() as any
+      ok = st?.st === 'ok' || st?.st === 'failed'
+    } catch (e) { console.error('[proto] alt read', e) }
+  }
+  return c.redirect(`/proto/motouke/${id}?alt=${ok ? 'read' : 'later'}`)
+})
+
+// 読み取り用PDFを見る
+proto.get('/motouke/:id/alt/:kind', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  const kind = c.req.param('kind')
+  if (!ALT_KINDS[kind]) return c.notFound()
+  const mm = await c.env.DB.prepare(`SELECT ${kind}_alt_key AS k, ${kind}_alt_name AS n FROM motouke_margins WHERE application_id = ?`).bind(id).first() as any
+  if (!mm?.k) return c.notFound()
+  const obj = await c.env.R2.get(mm.k)
+  if (!obj) return c.notFound()
+  return new Response(obj.body, { headers: {
+    'Content-Type': obj.httpMetadata?.contentType || 'application/pdf',
+    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(mm.n || 'file.pdf')}`,
+  } })
+})
+
+// 読み取り用PDFを外す（申請の添付から読み直す）
+proto.post('/motouke/:id/alt/:kind/delete', async (c) => {
+  const id = parseInt(c.req.param('id')) || 0
+  const kind = c.req.param('kind')
+  if (!ALT_KINDS[kind]) return c.notFound()
+  const db = c.env.DB
+  const mm = await db.prepare(`SELECT ${kind}_alt_key AS k FROM motouke_margins WHERE application_id = ?`).bind(id).first() as any
+  if (mm?.k) { try { await c.env.R2.delete(mm.k) } catch (e) { console.error('[proto] alt delete', e) } }
+  await db.prepare(`UPDATE motouke_margins SET ${kind}_alt_key = NULL, ${kind}_alt_name = NULL, ${kind}_alt_src = NULL,
+      ${kind}_amount = NULL, ${kind}_status = NULL, ${kind}_key = NULL, ${kind}_error = NULL, updated_at = datetime('now')
+    WHERE application_id = ?`).bind(id).run()
+  return c.redirect(`/proto/motouke/${id}?alt=removed`)
 })
 
 proto.post('/motouke/:id', async (c) => {
