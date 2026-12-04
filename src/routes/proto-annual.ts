@@ -249,6 +249,9 @@ annual.get('/', async (c) => {
   const flag = c.req.query('flag') || ''
   const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
   const { rows, missing, dataStart, nowYm, pastRange } = await build(db, year)
+  // 過去の実績（勘定奉行）がある年（年を切り替えるリンク）
+  let pastYears: { y: string; n: number }[] = []
+  try { pastYears = ((await db.prepare(`SELECT substr(work_month, 1, 4) AS y, COUNT(*) AS n FROM past_payments WHERE excluded = 0 AND contract_id IS NOT NULL GROUP BY 1 ORDER BY 1`).all()).results || []) as any } catch (e) { /* 表がまだ無いとき */ }
   const shown = rows.filter((r) => {
     if (type && r.c.contract_type !== type) return false
     if (flag === 'issue' && !(r.late || r.extra || r.pmiss || r.cells.some((x) => isDiff(x, view)))) return false
@@ -339,6 +342,7 @@ annual.get('/', async (c) => {
         ${chip('予定外', String(nExtra), nExtra ? 'text-amber-700' : '', '予定外の月の実績')}
         ${chip('金額差', String(nDiff), nDiff ? 'text-amber-700' : '', '台帳の金額×1.1 と1割以上の差')}
       </div>
+      ${pastYears.length ? `<div class="flex items-center gap-1 text-xs text-violet-700" title="勘定奉行から取り込んだ過去の支払いがある年（数字は台帳の行につながった件数）">📒 過去の実績：${pastYears.map((p) => `<a href="/proto/annual?${qs({ year: p.y, flag: '' })}" class="px-1.5 py-0.5 rounded border whitespace-nowrap ${String(year) === p.y ? 'bg-violet-600 text-white border-violet-600' : 'bg-violet-50 border-violet-200 hover:bg-violet-100'}">${p.y}<span class="opacity-70">（${p.n}）</span></a>`).join('')}</div>` : ''}
       <div class="ml-auto flex items-center gap-1.5">
         <a href="/proto/annual?${qs({ year: String(year - 1) })}" class="px-2 py-1 border border-gray-300 rounded-lg text-xs hover:bg-gray-50">◀ ${year - 1}</a>
         <span class="px-2.5 py-1 bg-[#396999] text-white rounded-lg text-xs font-bold">${year}年</span>

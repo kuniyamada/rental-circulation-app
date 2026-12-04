@@ -41,6 +41,7 @@ past.get('/', async (c) => {
   const db = c.env.DB
   const msg = c.req.query('msg') || ''
   const st = c.req.query('st') || ''
+  const years = ((await db.prepare(`SELECT substr(work_month, 1, 4) AS y, COUNT(*) AS n FROM past_payments WHERE excluded = 0 AND contract_id IS NOT NULL GROUP BY 1 ORDER BY 1`).all()).results || []) as any[]
   const [tot, aliases, batches, mansions, nomatch] = await Promise.all([
     db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(amount),0) s, MIN(voucher_date) mn, MAX(voucher_date) mx,
         SUM(CASE WHEN contract_id IS NOT NULL THEN 1 ELSE 0 END) linked, SUM(CASE WHEN mansion_id IS NOT NULL THEN 1 ELSE 0 END) withM FROM past_payments WHERE excluded = 0`).first() as any,
@@ -65,7 +66,8 @@ past.get('/', async (c) => {
     <div class="flex items-center gap-2 flex-wrap">
       <h2 class="text-base font-bold text-gray-800">📒 過去の実績（勘定奉行）</h2>
       <span class="text-[10px] font-semibold bg-purple-100 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded-full">試作・山崎さんだけ</span>
-      <a href="/proto/annual" class="ml-auto text-xs px-2.5 py-1 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">📅 年間推移表へ</a>
+      <span class="ml-auto text-xs text-gray-500">📅 年間推移表で見る：</span>
+      ${years.length ? years.map((y: any) => `<a href="/proto/annual?year=${y.y}&flag=past" class="text-xs px-2 py-1 border border-violet-200 bg-violet-50 text-violet-700 rounded-lg hover:bg-violet-100 whitespace-nowrap">${y.y}年<span class="opacity-70">（${y.n}件）</span></a>`).join('') : '<a href="/proto/annual" class="text-xs px-2.5 py-1 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">年間推移表へ</a>'}
     </div>
     ${msg ? `<div class="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">${esc(MSG[msg] || msg)}</div>` : ''}
 
