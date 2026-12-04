@@ -29,6 +29,7 @@ type Contract = {
   id: number; mansion_id: number | null; mansion_number: any; m_no: any; m_name: string | null; mansion_name_raw: string | null
   work_name: string; work_detail: string | null; vendor_name: string | null; contract_type: string
   cost_ex: number | null; billing_ex: number | null; times_per_year: number | null; months: string | null; fiscal_month: number | null
+  start_date: string | null
 }
 type Act = { id: number; application_id: number; contract_id: number; work_month: string; amount: number | null; note: string | null
   application_number: string; invoice_amount: number | null; vendor_name: string | null; td_type: string | null
@@ -58,6 +59,10 @@ function typeBadge(t: string): string {
   const ct = (CONTRACT_TYPES as any)[t] || CONTRACT_TYPES.unknown
   return `<span class="inline-block text-[10px] px-1 py-px rounded border ${ct.cls}">${esc(ct.label)}</span>`
 }
+// 区分ボタン（Q②: A。いくつでも選べる）
+const TYPE_BTNS: [string, string][] = [['motouke', '元請'], ['itakunai', '委託内'], ['shitauke', '外注'], ['kumichoku', '組直'], ['unknown', '不明']]
+const typeKey = (t: any) => (CONTRACT_TYPES as any)[t] ? String(t) : 'unknown'
+const parseTypes = (v: string) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter((x) => (CONTRACT_TYPES as any)[x]))]
 // 業者名を短く（㈱・株式会社などを取る）
 const vendorShort = (v: any) => {
   let s = String(v || '').trim()
@@ -160,6 +165,8 @@ async function build(db: D1Database, year: number) {
   const rows = contracts.map((c) => {
     const ms = monthsOf(c)
     const pm = planMoney(c)
+    // この業者になった月（台帳の開始日）。これより前は、この行の予定を出さない（前の業者の支払いがあればそれを出す）
+    const startYm = String(c.start_date || '').slice(0, 7)
     const cells: Cell[] = MONTHS.map((m) => {
       const ym = `${year}-${pad2(m)}`
       const planned = ms.includes(m)
@@ -168,6 +175,7 @@ async function build(db: D1Database, year: number) {
       const plan = planned ? pm : null
       if (as.length) return { kind: planned ? 'done' : 'extra', acts: as, plan, act: sumMoney(as), fiscal, month: m }
       if (!planned) return { kind: 'empty', acts: [], plan: null, act: null, fiscal, month: m }
+      if (startYm && ym < startYm && !pastContracts.has(c.id)) return { kind: 'empty', acts: [], plan: null, act: null, fiscal, month: m }
       let kind: CellKind
       if (ym < dataStart && pastContracts.has(c.id) && pastRange.mn && ym >= pastRange.mn && ym <= pastRange.mx) kind = 'pmiss'
       else if (ym < dataStart) kind = 'before'
@@ -177,7 +185,7 @@ async function build(db: D1Database, year: number) {
       else kind = 'late'
       return { kind, acts: [], plan, act: null, fiscal, month: m }
     })
-    const planCnt = ms.length
+    const planCnt = cells.filter((x) => x.plan).length
     const doneCnt = cells.filter((x) => x.kind === 'done').length
     const late = cells.some((x) => x.kind === 'late')
     const extra = cells.some((x) => x.kind === 'extra')
@@ -192,8 +200,10 @@ async function build(db: D1Database, year: number) {
     }
     const cur = vendorShort(c.vendor_name)
     const pastVendors = [...pv.entries()].filter(([n]) => n && n !== cur).map(([name, last]) => ({ name, last }))
-    return { c, pm, cells, planCnt, doneCnt, late, extra, pmiss, hasPast, pastVendors }
-  })
+    // この年の終わりまでに業者が始まっておらず、実績も無い行は出さない
+    const hidden = !!startYm && `${year}-12` < startYm && !cells.some((x) => x.acts.length)
+    return { c, pm, cells, planCnt, doneCnt, late, extra, pmiss, hasPast, pastVendors, hidden }
+  }).filter((r) => !r.hidden)
   return { rows, missing, dataStart, nowYm, pastRange }
 }
 
@@ -260,15 +270,14 @@ annual.get('/', async (c) => {
   const nowY = parseInt((jst(new Date().toISOString(), 10) || '2026').slice(0, 4))
   const year = parseInt(c.req.query('year') || '') || nowY
   const q = (c.req.query('q') || '').trim()
-  const type = c.req.query('type') || ''
+  const types = parseTypes(c.req.query('types') || c.req.query('type') || '')
   const flag = c.req.query('flag') || ''
   const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
   const { rows, missing, dataStart, nowYm, pastRange } = await build(db, year)
   // 過去の実績（勘定奉行）がある年（年を切り替えるリンク）
   let pastYears: { y: string; n: number }[] = []
   try { pastYears = ((await db.prepare(`SELECT substr(work_month, 1, 4) AS y, COUNT(*) AS n FROM past_payments WHERE excluded = 0 AND contract_id IS NOT NULL GROUP BY 1 ORDER BY 1`).all()).results || []) as any } catch (e) { /* 表がまだ無いとき */ }
-  const shown = rows.filter((r) => {
-    if (type && r.c.contract_type !== type) return false
+  const baseShown = rows.filter((r) => {
     if (flag === 'issue' && !(r.late || r.extra || r.pmiss || r.cells.some((x) => isDiff(x, view)))) return false
     if (flag === 'past' && !r.hasPast) return false
     if (flag === 'late' && !r.late) return false
@@ -279,6 +288,9 @@ annual.get('/', async (c) => {
     }
     return true
   })
+  const typeCount = new Map<string, number>()
+  for (const r of baseShown) typeCount.set(typeKey(r.c.contract_type), (typeCount.get(typeKey(r.c.contract_type)) || 0) + 1)
+  const shown = types.length ? baseShown.filter((r) => types.includes(typeKey(r.c.contract_type))) : baseShown
   // 合計（表示中の行）
   const all = shown.flatMap((r) => r.cells)
   const nPlan = all.filter((x) => ['done', 'plan', 'now', 'wait', 'late', 'before', 'pmiss'].includes(x.kind)).length
@@ -306,7 +318,7 @@ annual.get('/', async (c) => {
   const viewLabel = VIEWS[view].label
 
   const qs = (o: Record<string, string>) => {
-    const p = new URLSearchParams({ year: String(year), ...(view !== 'cost' ? { view } : {}), ...(q ? { q } : {}), ...(type ? { type } : {}), ...(flag ? { flag } : {}), ...o })
+    const p = new URLSearchParams({ year: String(year), ...(view !== 'cost' ? { view } : {}), ...(q ? { q } : {}), ...(types.length ? { types: types.join(',') } : {}), ...(flag ? { flag } : {}), ...o })
     for (const [k, v] of [...p.entries()]) if (!v) p.delete(k)
     return p.toString()
   }
@@ -320,7 +332,7 @@ annual.get('/', async (c) => {
     let head = ''
     if (mk !== lastM) {
       lastM = mk
-      head = `<tr class="bg-gray-100"><td colspan="16" class="sticky left-0 px-2 py-0.5 text-[11px] font-bold text-gray-700"><span class="text-gray-400 mr-1">${no3(r.c.m_no ?? r.c.mansion_number)}</span>${esc(short(r.c.m_name || r.c.mansion_name_raw))}${r.c.fiscal_month ? `<span class="ml-2 text-[11px] font-semibold text-purple-600">決算 ${r.c.fiscal_month}月</span>` : ''}</td></tr>`
+      head = `<tr class="mansion-head bg-[#E3EEF8] border-t-2 border-[#9DBBD9]"><td colspan="17" class="sticky left-0 px-2 py-1 text-xs font-bold text-[#1F3F66] border-l-4 border-[#396999]"><span class="text-[#396999] mr-1.5 tabular-nums">${no3(r.c.m_no ?? r.c.mansion_number)}</span>${esc(short(r.c.m_name || r.c.mansion_name_raw))}${r.c.fiscal_month ? `<span class="ml-2 text-[11px] font-semibold text-purple-700">決算 ${r.c.fiscal_month}月</span>` : ''}</td></tr>`
     }
     return head + `
       <tr class="border-t border-gray-100 hover:bg-gray-50/50">
@@ -387,6 +399,8 @@ annual.get('/', async (c) => {
             <span><span class="px-1 bg-violet-50 text-violet-800 font-bold">12,000</span>＋<b class="text-violet-500">奉</b>＝過去の実績（勘定奉行の支払い・税込）</span>
             <span><b class="text-violet-600">無</b>＝勘定奉行のデータの期間内なのに支払いなし</span>
             <span><span class="text-violet-700 font-semibold">吉永ビルサービス</span><span class="text-gray-400">→</span>八幸産業＝その年に勘定奉行で払っていた業者 → 今の台帳の業者</span>
+            <span>台帳の「開始日」（この業者になった日）より前の予定は出しません（前の業者の支払いがあれば紫で出します）</span>
+            <span>右上の「区分」ボタンはいくつでも選べます</span>
             <span><b class="text-gray-500">仮</b>＝組合請求を見積額で仮に計算</span>
             <span><span class="text-gray-400">済</span>＝実績はあるが、この見方の金額は分からない</span>
             <span><span class="text-[10px]">○</span>＝予定はあるが台帳に金額なし</span>
@@ -399,10 +413,18 @@ annual.get('/', async (c) => {
       <form method="GET" action="/proto/annual" class="ml-auto flex items-center gap-1.5">
         <input type="hidden" name="year" value="${year}">
         ${flag ? `<input type="hidden" name="flag" value="${esc(flag)}">` : ''}
-        <select name="type" onchange="this.form.submit()" class="px-2 py-1 border border-gray-300 rounded-lg text-xs">
-          <option value="">区分：すべて</option>
-          ${Object.entries(CONTRACT_TYPES).map(([k, v]) => `<option value="${k}" ${type === k ? 'selected' : ''}>${esc((v as any).label)}</option>`).join('')}
-        </select>
+        ${view !== 'cost' ? `<input type="hidden" name="view" value="${view}">` : ''}
+        ${types.length ? `<input type="hidden" name="types" value="${esc(types.join(','))}">` : ''}
+        <div class="inline-flex items-center gap-1 mr-1" role="group" aria-label="区分で絞り込む" title="押すたびに選ぶ／外す。いくつでも選べます（下の合計も選んだ区分だけ）">
+          <span class="text-xs text-gray-500">区分</span>
+          ${TYPE_BTNS.map(([k, label]) => {
+            const on = types.includes(k)
+            const next = on ? types.filter((t) => t !== k) : [...types, k]
+            const ct = (CONTRACT_TYPES as any)[k]
+            return `<a href="/proto/annual?${qs({ types: next.join(',') })}" class="px-2 py-1 rounded-full text-xs border whitespace-nowrap ${on ? ct.cls + ' font-bold ring-2 ring-[#396999]' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}">${on ? '✓ ' : ''}${label}<span class="ml-0.5 opacity-60">${typeCount.get(k) || 0}</span></a>`
+          }).join('')}
+          ${types.length ? `<a href="/proto/annual?${qs({ types: '' })}" class="px-1.5 py-1 text-xs text-gray-500 hover:underline">解除</a>` : ''}
+        </div>
         <input type="text" name="q" value="${esc(q)}" placeholder="物件・作業・業者" class="w-36 px-2.5 py-1 border border-gray-300 rounded-lg text-xs">
         <button class="px-2.5 py-1 bg-[#396999] text-white rounded-lg text-xs">検索</button>
       </form>
@@ -478,7 +500,8 @@ export async function annualCsv(c: any): Promise<Response> {
   const nowY = parseInt((jst(new Date().toISOString(), 10) || '2026').slice(0, 4))
   const year = parseInt(c.req.query('year') || '') || nowY
   const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
-  const { rows } = await build(c.env.DB, year)
+  const types = parseTypes(c.req.query('types') || c.req.query('type') || '')
+  const rows = (await build(c.env.DB, year)).rows.filter((r) => !types.length || types.includes(typeKey(r.c.contract_type)))
   const ST: Record<string, string> = { pmiss: '支払いなし(過去)', plan: '予定', now: '今月', wait: '待ち', late: '未', before: '記録前', empty: '', done: '実績', extra: '予定外' }
   const cell = (v: any) => `"${String(v ?? '').split('"').join('""')}"`
   const head = ['物件番号', '物件', '作業', '内訳', '業者', '過去の業者(勘定奉行)', '区分', '決算月', '実施月(台帳)', '業者(税抜・1回)', '組合請求(税抜・1回)',
