@@ -343,7 +343,7 @@ inbox.get('/', async (c) => {
           </div>
         ` : `
           <div class="overflow-x-auto">
-            <table class="w-full text-sm">
+            <table class="w-full text-sm" data-colresize="inbox-list">
               <thead class="bg-gray-50">
                 <tr>
                   <th class="px-2 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">登録日時</th>
@@ -1525,7 +1525,7 @@ inbox.get('/estimates', async (c) => {
           </div>
         </div>
         <div class="overflow-x-auto">
-          <table class="w-full text-sm">
+          <table class="w-full text-sm" data-colresize="estimate-ledger">
             <thead class="bg-slate-800 text-white">
               <tr>
                 <th class="px-3 py-3 text-left text-xs font-semibold w-24">保存日</th>

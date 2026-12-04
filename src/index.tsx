@@ -9,7 +9,7 @@ import applications from './routes/applications'
 import admin from './routes/admin'
 import inbox from './routes/inbox'
 import contracts from './routes/contracts'
-import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn, reviewReturnScript } from './routes/layout'
+import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn, reviewReturnScript, COLRESIZE_SCRIPT } from './routes/layout'
 import { findBudget, openBudgetFile, BudgetError } from './lib/budget'
 import { yenCell, vendorCell, catchUpInBackground } from './lib/invoice-amount'
 
@@ -140,9 +140,9 @@ function dashSection(key: string, boxCls: string, headHtml: string, bodyHtml: st
             <div class="px-4 pb-4">${bodyHtml}</div>
           </details>`
 }
-function dashTable(heads: string[], rowsHtml: string): string {
+function dashTable(heads: string[], rowsHtml: string, key = ''): string {
   return `<div class="bg-white rounded-lg border border-gray-100 overflow-x-auto">
-    <table class="w-full text-sm">
+    <table class="w-full text-sm"${key ? ` data-colresize="${key}"` : ''}>
       <thead class="bg-gray-50 text-[11px] text-gray-500"><tr>${heads.map(h => `<th class="px-3 py-1.5 text-left font-semibold whitespace-nowrap">${h}</th>`).join('')}</tr></thead>
       <tbody class="divide-y divide-gray-100">${rowsHtml}</tbody>
     </table>
@@ -361,6 +361,7 @@ app.get('/', async (c) => {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ダッシュボード - 建物管理部 請求回覧</title>
   ${SIDEBAR_CSS}
+  ${COLRESIZE_SCRIPT}
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.svg">
   <meta name="theme-color" content="#396999">
@@ -423,7 +424,7 @@ app.get('/', async (c) => {
                 `<td class="px-3 py-1.5 whitespace-nowrap">${dashStep(app.step_number)}</td>`,
                 `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.created_at, 10)}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/review/${app.step_id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">確認する</a></td>`,
-              ])).join(''))) : ''}
+              ])).join(''), 'dash-pending')) : ''}
 
           <!-- フロント向け：対応待ち請求書 -->
           ${(myPendingInbox.results as any[]).length > 0 ? `
@@ -465,8 +466,8 @@ app.get('/', async (c) => {
               <a href="/inbox?status=pending" class="ml-auto text-xs px-3 py-1 bg-white text-gray-600 hover:bg-gray-50 border border-gray-200 rounded-lg transition">管理画面へ →</a>
             </summary>
             <!-- 1件1行（件数が多くても一覧で見渡せるように） -->
-            <div class="bg-white rounded-lg shadow-sm overflow-hidden mx-4 mb-4">
-              <table class="w-full text-sm">
+            <div class="bg-white rounded-lg shadow-sm overflow-x-auto mx-4 mb-4">
+              <table class="w-full text-sm" data-colresize="dash-inbox">
                 <thead class="bg-yellow-100/60 text-[11px] text-yellow-900">
                   <tr>
                     <th class="px-3 py-1.5 text-left font-semibold">マンション</th>
@@ -509,7 +510,7 @@ app.get('/', async (c) => {
                 `<td class="px-3 py-1.5 font-medium text-gray-800 whitespace-nowrap">${dashEsc(app.mansion_name || app.title)}</td>`,
                 `<td class="px-3 py-1.5 text-yellow-700 text-xs max-w-[28rem] truncate" title="${dashEsc(app.question || '')}">❓ ${dashEsc(app.question || '-')}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}" class="inline-block bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">回答する</a></td>`,
-              ])).join(''))) : ''}
+              ])).join(''), 'dash-hold')) : ''}
 
           <!-- 差し戻し案件（再申請が必要） -->
           ${(returnedApps.results as any[]).length > 0 ? dashSection('returned', 'bg-orange-50 border border-orange-300',
@@ -523,7 +524,7 @@ app.get('/', async (c) => {
                 `<td class="px-3 py-1.5 text-orange-700 text-xs max-w-[28rem] truncate" title="${dashEsc(app.returned_reason || '')}">↩ ${dashEsc(app.returned_reason || '-')}</td>`,
                 `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.updated_at)}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}" class="inline-block bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">再申請する</a></td>`,
-              ])).join(''))) : ''}
+              ])).join(''), 'dash-returned')) : ''}
 
           <!-- 管理組合宛 回覧開始待ち（元請セット申請A 完了 → 管理組合宛請求書PDFあり → 申請B未作成） -->
           ${(motoukeBWaiting.results as any[]).length > 0 ? dashSection('motoukeB', 'bg-amber-50 border border-amber-300',
@@ -538,7 +539,7 @@ app.get('/', async (c) => {
                 `<td class="px-3 py-1.5 text-amber-800 text-xs whitespace-nowrap">${Number(app.kumiai_amount || 0).toLocaleString()}円</td>`,
                 `<td class="px-3 py-1.5 text-gray-400 text-xs whitespace-nowrap">${jst(app.updated_at)}</td>`,
                 `<td class="px-3 py-1 text-right"><a href="/applications/${app.id}/motouke-b/confirm" class="inline-block bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3 py-1 rounded-lg transition whitespace-nowrap">内容確認 →</a></td>`,
-              ])).join(''))) : ''}
+              ])).join(''), 'dash-motouke-b')) : ''}
 
           <!-- 統計カード -->
           <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
@@ -605,7 +606,7 @@ app.get('/', async (c) => {
               </div>
             ` : `
               <div class="overflow-x-auto">
-                <table class="w-full text-sm">
+                <table class="w-full text-sm" data-colresize="dash-myapps">
                   <thead class="bg-gray-50">
                     <tr>
                       <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500">申請番号</th>

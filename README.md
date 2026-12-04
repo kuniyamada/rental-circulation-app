@@ -218,6 +218,7 @@ curl "https://webapp-backup-worker.kunihiro72.workers.dev/?token=YOUR_TOKEN"
   - 元のファイルは消さずに `attachment_replacements`（migrations/0035）に記録、詳細・承認画面に履歴（元ファイルも見られる `/applications/replaced/:id/old`）
   - 請求書①なら金額・業者を読み直し／申請者以外が差し替えたら申請者へお知らせ（通知種別 `att_replaced`）
   - 再申請画面でも、受付から届いた請求書①を選び直せる（②以降の追加は不可のまま）
+- ✅ 一覧の列幅をマウスで変更（見出しの区切り線を引っぱる／ダブルクリックで中身に合わせる／「↔ 列幅を元に戻す」）。対象：ダッシュボード各表・申請一覧・請求書受付一覧・見積書請求書作成管理簿・業者契約台帳（table に `data-colresize`）。幅はブラウザごとに一覧単位で保存（localStorage `colw:名前`）、画面幅1024px未満では無効（layout.ts `COLRESIZE_SCRIPT`）
 - ✅ 添付の中身（PDF表示）の「▲ たたむ／▼ 中身を表示」ボタン（申請の詳細・承認、新規申請・再申請、受付の詳細）。最初は表示、たたんでいてもファイルのタブを押すと開く（layout.ts `pdfFoldBtn` / `PdfView.toggle`）
 - ✅ 請求業者が当社（東京ディフェンス株式会社／東京ディフェンス㈱／TD など）のときは、新規申請・再申請の手数料欄を隠し、手数料「なし」で保存（画面とサーバーの両方で判定）
 - ✅ 業者契約台帳（`/contracts`、業務管理課・管理者のみ）

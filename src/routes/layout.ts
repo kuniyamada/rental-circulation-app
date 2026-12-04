@@ -157,6 +157,120 @@ export const SIDEBAR_CSS = `<style>
  *  - PDFの枠：iframe の data-base にファイルのURL。表示は PdfView.load(frame, url) で行う
  *  - 画像：img に data-zoomimg
  *  ※ この中では正規表現・バックスラッシュを使わない（テンプレートで消えるため） */
+/** 一覧の列幅をマウスで変える（Excelのように見出しの区切り線を引っぱる）
+ *  - 対象：table に data-colresize="一覧の名前" を付けたもの
+ *  - 幅はこのパソコン（ブラウザ）に一覧ごとに覚える（localStorage colw:名前）
+ *  - ダブルクリックで中身に合わせる／「列幅を元に戻す」で最初に戻す
+ *  - 画面の幅が 1024px 未満（スマホ・タブレット縦）では付けない
+ *  ※ インラインのスクリプトなのでバックスラッシュ・正規表現は使わない
+ */
+export const COLRESIZE_SCRIPT = `<style>
+  .cr-handle { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; z-index: 5; user-select: none; }
+  .cr-handle:hover { background: rgba(57, 105, 153, .35); }
+  table.cr-fixed th, table.cr-fixed td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.cr-dragging, body.cr-dragging * { cursor: col-resize !important; user-select: none !important; }
+  body.cr-dragging .cr-handle-on { background: rgba(57, 105, 153, .6); }
+</style>
+<script>
+  window.ColResize = (function () {
+    var MIN = 40, MAXFIT = 600
+    function key(t) { return 'colw:' + t.getAttribute('data-colresize') }
+    function heads(t) { var r = t.tHead && t.tHead.rows[0]; return r ? Array.prototype.slice.call(r.cells) : [] }
+    function widthOf(el) { return Math.round(el.getBoundingClientRect().width) }
+    function load(t, n) {
+      try { var a = JSON.parse(localStorage.getItem(key(t)) || 'null'); return (a && a.length === n) ? a : null } catch (e) { return null }
+    }
+    function save(t) { try { localStorage.setItem(key(t), JSON.stringify(heads(t).map(widthOf))) } catch (e) {} showReset(t) }
+    function total(t) { var s = 0; heads(t).forEach(function (th) { s += parseFloat(th.style.width) || widthOf(th) }); return s }
+    function apply(t, ws) {
+      heads(t).forEach(function (th, i) { th.style.width = Math.max(MIN, ws[i]) + 'px' })
+      t.style.tableLayout = 'fixed'
+      t.classList.add('cr-fixed')
+      t.style.width = total(t) + 'px'
+    }
+    function freeze(t) { if (!t.classList.contains('cr-fixed')) apply(t, heads(t).map(widthOf)) }
+    function setW(t, i, w) { heads(t)[i].style.width = Math.max(MIN, Math.round(w)) + 'px'; t.style.width = total(t) + 'px' }
+    function fit(t, i) {
+      freeze(t)
+      setW(t, i, MIN)
+      var max = MIN
+      Array.prototype.forEach.call(t.rows, function (r) {
+        var c = r.cells[i]
+        if (!c || c.colSpan > 1) return
+        max = Math.max(max, c.scrollWidth + 4)
+      })
+      setW(t, i, Math.min(MAXFIT, max))
+      save(t)
+    }
+    function showReset(t) {
+      var wrap = t.parentElement
+      if (!wrap || !wrap.parentNode || t._crReset) return
+      var bar = document.createElement('div')
+      bar.className = 'cr-reset-bar flex justify-end mb-1'
+      var b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'cr-reset text-[11px] px-2 py-0.5 rounded border border-gray-300 bg-white text-gray-500 hover:bg-gray-50'
+      b.textContent = '↔ 列幅を元に戻す'
+      b.title = 'この一覧の列幅を最初の幅に戻します'
+      b.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation()
+        try { localStorage.removeItem(key(t)) } catch (x) {}
+        location.reload()
+      })
+      bar.appendChild(b)
+      wrap.parentNode.insertBefore(bar, wrap)
+      t._crReset = bar
+    }
+    function init(t) {
+      if (t.getAttribute('data-cr-ready')) return
+      var hs = heads(t)
+      if (!hs.length) return
+      t.setAttribute('data-cr-ready', '1')
+      var saved = load(t, hs.length)
+      if (saved) { apply(t, saved); showReset(t) }
+      hs.forEach(function (th, i) {
+        th.style.position = 'relative'
+        var h = document.createElement('span')
+        h.className = 'cr-handle'
+        h.title = '引っぱると列の幅を変えられます（ダブルクリックで中身に合わせる）'
+        h.addEventListener('mousedown', function (e) {
+          if (e.button !== 0) return
+          e.preventDefault(); e.stopPropagation()
+          freeze(t)
+          var x0 = e.clientX, w0 = widthOf(th)
+          h.classList.add('cr-handle-on')
+          document.body.classList.add('cr-dragging')
+          function mv(ev) { setW(t, i, w0 + ev.clientX - x0) }
+          function up() {
+            document.removeEventListener('mousemove', mv)
+            document.removeEventListener('mouseup', up)
+            document.body.classList.remove('cr-dragging')
+            h.classList.remove('cr-handle-on')
+            save(t)
+          }
+          document.addEventListener('mousemove', mv)
+          document.addEventListener('mouseup', up)
+        })
+        h.addEventListener('dblclick', function (e) { e.preventDefault(); e.stopPropagation(); fit(t, i) })
+        h.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation() })
+        th.appendChild(h)
+      })
+    }
+    function initAll() {
+      if (window.innerWidth < 1024) return
+      document.querySelectorAll('table[data-colresize]').forEach(init)
+    }
+    document.addEventListener('DOMContentLoaded', initAll)
+    // 狭くして文字が隠れたセルは、マウスを乗せると全文が出る
+    document.addEventListener('mouseover', function (e) {
+      var td = e.target && e.target.closest ? e.target.closest('table.cr-fixed td') : null
+      if (!td || td.getAttribute('title')) return
+      if (td.scrollWidth > td.clientWidth + 1) td.setAttribute('title', (td.innerText || '').trim())
+    })
+    return { init: initAll }
+  })()
+</script>`
+
 export const PDF_VIEW_SCRIPT = `<script>
   window.PdfView = (function () {
     var F = { std: 1, lg: 1.25, xl: 1.5 }
@@ -442,6 +556,7 @@ export function layout(title: string, content: string, user: any): string {
   <script src="https://cdn.tailwindcss.com"></script>
   ${SIDEBAR_CSS}
   ${PDF_VIEW_SCRIPT}
+  ${COLRESIZE_SCRIPT}
 </head>
 <body class="bg-gray-50 min-h-screen">
   <!-- ヘッダー -->

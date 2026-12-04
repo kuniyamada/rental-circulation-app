@@ -175,7 +175,7 @@ contracts.get('/', async (c) => {
     </form>
 
     <div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-x-auto">
-      <table id="contract-table" class="w-full text-sm">
+      <table id="contract-table" class="w-full text-sm" data-colresize="contracts">
         <thead class="bg-gray-50 text-[11px] text-gray-500">
           <tr>
             <th class="px-2 py-2 text-left">No</th><th class="px-2 py-2 text-left">物件</th><th class="px-2 py-2 text-left">作業</th>

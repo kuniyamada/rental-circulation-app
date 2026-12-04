@@ -642,7 +642,7 @@ applications.get('/', async (c) => {
         </div>
       </div>
       <div class="overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="w-full text-sm" data-colresize="app-list">
           <thead class="bg-gray-50">
             <tr>
               <th class="px-3 py-2 text-left text-xs font-semibold text-gray-500 whitespace-nowrap">物件番号</th>
