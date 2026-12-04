@@ -474,6 +474,7 @@ export function sidebarNav(user: any, title: string): string {
         ${isProtoUser(user) ? `
         ${heading('試作（山崎さんだけ）')}
         ${item('/proto/motouke', '元請の利益一覧', title.includes('元請の利益一覧'), '<span class="w-4 text-center text-sm leading-none">💹</span>')}
+        ${item('/proto/links', '回覧と台帳のつなぎ', title.includes('回覧と台帳のつなぎ'), '<span class="w-4 text-center text-sm leading-none">🔗</span>')}
         ` : ''}
 
         ${heading('回覧')}

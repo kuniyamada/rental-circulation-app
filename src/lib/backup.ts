@@ -37,6 +37,7 @@ const BACKUP_TABLES = [
   'roles',
   'lineworks_config',
   'motouke_margins',
+  'contract_links',
   'login_logs',
   // sessions は復元時に他人のセッションを復活させてしまうのでバックアップ対象外
 ] as const

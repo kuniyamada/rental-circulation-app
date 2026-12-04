@@ -12,6 +12,7 @@ import { layout } from './layout'
 import { isProtoUser } from '../lib/proto-access'
 import { jst } from '../lib/notify-log'
 import { ocrConfigured } from '../lib/invoice-amount'
+import links from './proto-links'
 import { MOTOUKE_TARGET_WHERE, readMotoukeMargins, readMotoukeOne, countMotoukeUnread, saveMotoukeManual, resetMotoukeField, effectiveFile } from '../lib/motouke-margin'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
@@ -478,6 +479,9 @@ proto.post('/motouke/:id', async (c) => {
   if ((changed.estimate && vals.estimate == null) || (changed.kumiai && vals.kumiai == null)) runInBackground(c, () => readMotoukeMargins(c.env, 2))
   return c.redirect('/proto/motouke?saved=1')
 })
+
+// 回覧と台帳のつなぎ（同じ「山崎さんだけ」の入口の中）
+proto.route('/links', links)
 
 export { resetMotoukeField }
 export default proto
