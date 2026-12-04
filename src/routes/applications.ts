@@ -36,8 +36,8 @@ function previewBtn(url: string, name: string, label = '👁 確認', cls = 'inl
 //   - 元のファイルは消さずに attachment_replacements に残す
 // ============================================================
 const REPLACE_OPEN_STATUSES = ['circulating', 'on_hold', 'returned', 'rejected']
-function replaceBlockReason(user: any, app: any, att: any, hasSuccessor: boolean): string {
-  if (user.preview_role || user.preview_user) return 'プレビュー中は差し替えできません'
+function replaceBlockReason(user: any, app: any, att: any, hasSuccessor: boolean, ignorePreview = false): string {
+  if (!ignorePreview && (user.preview_role || user.preview_user)) return 'プレビュー中は差し替えできません'
   if (!REPLACE_OPEN_STATUSES.includes(app.status)) return '完了・取り下げた申請は差し替えできません'
   if (hasSuccessor) return '続きの申請（再申請・管理組合宛）があるため、そちらで差し替えてください'
   const isOps = user.is_admin || user.role === 'operations'
@@ -3295,7 +3295,9 @@ applications.get('/:id', async (c) => {
 
   // 添付の差し替え：差し替えできる添付と、やり直しになるかどうか
   const replHasSuccessor = !!(await db.prepare('SELECT 1 FROM applications WHERE original_application_id = ? LIMIT 1').bind(id).first())
-  const replAtts = ((attachments.results || []) as any[]).map((a: any) => ({ ...a, block: replaceBlockReason(user, app, a, replHasSuccessor) }))
+  // プレビュー中は「本人ならボタンが出るか」で判定し、ボタンは押せない状態で見せる
+  const replPreview = !!(user.preview_role || user.preview_user)
+  const replAtts = ((attachments.results || []) as any[]).map((a: any) => ({ ...a, block: replaceBlockReason(user, app, a, replHasSuccessor, true) }))
   const replCanAny = replAtts.some((a: any) => !a.block) && (isApplicant || user.is_admin || user.role === 'operations')
   const replOk: Record<string, boolean> = {}
   if (replCanAny) for (const a of replAtts) if (!a.block) replOk[String(a.id)] = true
@@ -3414,7 +3416,7 @@ applications.get('/:id', async (c) => {
       ` : ''}
 
       <!-- 添付の差し替え：添付ファイル欄の「🔁 差し替え」から開くポップアップ -->
-      ${replCanAny ? `
+      ${replCanAny && !replPreview ? `
       <div id="replace-modal" class="hidden fixed inset-0 z-50 bg-black/40 items-center justify-center p-4">
         <form method="POST" action="/applications/${id}/replace-attachment" enctype="multipart/form-data" id="replace-form"
               class="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[94vh] overflow-auto p-5 space-y-4">
@@ -3768,7 +3770,9 @@ applications.get('/:id', async (c) => {
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                   DL
                 </a>
-                ${replOk[String(att.id)] ? `<button type="button" onclick="openReplace(this)" data-id="${att.id}" data-type="${escAttr(att.file_type)}" data-label="${escAttr(labels[att.file_type] || att.file_type)}" data-name="${escAttr(att.file_name)}"
+                ${replOk[String(att.id)] && replPreview ? `<button type="button" disabled title="プレビュー中は押せません（本人の画面では押せます）"
+                  class="att-replace-btn inline-flex items-center gap-1 bg-orange-50 text-orange-700 text-xs font-semibold px-3 py-2 rounded border border-orange-300 opacity-50 cursor-not-allowed">🔁 差し替え</button>` : ''}
+                ${replOk[String(att.id)] && !replPreview ? `<button type="button" onclick="openReplace(this)" data-id="${att.id}" data-type="${escAttr(att.file_type)}" data-label="${escAttr(labels[att.file_type] || att.file_type)}" data-name="${escAttr(att.file_name)}"
                   class="att-replace-btn inline-flex items-center gap-1 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-semibold px-3 py-2 rounded border border-orange-300 transition">🔁 差し替え</button>` : ''}
               </div>
             </div>`
