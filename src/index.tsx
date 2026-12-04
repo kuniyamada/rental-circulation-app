@@ -8,6 +8,7 @@ import auth from './routes/auth'
 import applications from './routes/applications'
 import admin from './routes/admin'
 import inbox from './routes/inbox'
+import contracts from './routes/contracts'
 import { previewRoleBanner, previewRoleHeader, sidebarNav, SIDEBAR_CSS, sidebarCollapseBtn, reviewReturnScript } from './routes/layout'
 import { findBudget, openBudgetFile, BudgetError } from './lib/budget'
 import { yenCell, vendorCell, catchUpInBackground } from './lib/invoice-amount'
@@ -751,6 +752,9 @@ app.route('/admin', admin)
 
 // ===== 請求書受付管理 =====
 app.route('/inbox', inbox)
+
+// ===== 業者契約台帳 =====
+app.route('/contracts', contracts)
 
 // ===== 自動リマインド（① 受付後の申請リマインド ＋ ② 承認者リマインド）=====
 // 毎朝 8:00（日本時間）に webapp-backup-worker の予定実行から呼ばれる（合言葉 REMINDER_TOKEN 必須）

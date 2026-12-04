@@ -308,6 +308,7 @@ export function sidebarNav(user: any, title: string): string {
           </a>
         </div>
         ${item('/inbox/estimates', '見積書・請求書作成 管理簿', title.includes('管理簿'), '<span class="w-4 text-center text-sm leading-none">📒</span>')}
+        ${item('/contracts', '業者契約台帳', title.includes('業者契約台帳'), '<span class="w-4 text-center text-sm leading-none">📑</span>')}
         ` : ''}
 
         ${heading('回覧')}

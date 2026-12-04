@@ -210,6 +210,15 @@ curl "https://webapp-backup-worker.kunihiro72.workers.dev/?token=YOUR_TOKEN"
 - ✅ 請求書受付管理（invoice_inbox）
 - ✅ PDF プレビューモーダル
 - ✅ 業者支払金額・利益額・利益率の自動計算
+- ✅ 業者契約台帳（`/contracts`、業務管理課・管理者のみ）
+  - 物件 × 作業 × 新業者 × 区分（当社元請／委託費内／外注・下請／組合直接）× 金額（税抜・1回）× 回数 × 実施月 × 決算月
+  - 税込・利幅（1回／年間）・利益率を自動計算、利幅なし・赤字を赤で表示
+  - 吉永BS（本橋TD版）・桜総合（まとめ済版）のExcelから242件を取り込み（物件212は除外）
+    - 取り込みスクリプト: `scripts/import_contracts.py` → `scripts/vendor_contracts_import.sql`（何度実行しても重複しない）
+    - Excelの問題点（数字が2つ、回数と印の不一致、チェック用ファイルとの差、請負区分空欄など）を `import_notes` に記録し、画面で「要確認」と表示
+  - 一覧（検索・絞り込み・集計）、詳細で編集、「保存して確認済にする」で次の要確認へ進む、変更履歴、CSV出力
+  - テーブル: `vendor_contracts` / `vendor_contract_logs`（migrations/0034）
+  - 今後: 回覧の審査画面で台帳の予定額・業者と自動照合 → 年間計画表 → 予算照合 → 請求書の自動作成
 
 ## 開発
 
