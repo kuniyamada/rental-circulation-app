@@ -1,3 +1,4 @@
+import { isProtoUser } from '../lib/proto-access'
 
 // ============================================================
 // 役割プレビュー（管理者専用・見るだけ）の共通UI
@@ -468,6 +469,11 @@ export function sidebarNav(user: any, title: string): string {
         </div>
         ${item('/inbox/estimates', '見積書・請求書作成 管理簿', title.includes('管理簿'), '<span class="w-4 text-center text-sm leading-none">📒</span>')}
         ${item('/contracts', '業者契約台帳', title.includes('業者契約台帳'), '<span class="w-4 text-center text-sm leading-none">📑</span>')}
+        ` : ''}
+
+        ${isProtoUser(user) ? `
+        ${heading('試作（山崎さんだけ）')}
+        ${item('/proto/motouke', '元請の利益一覧', title.includes('元請の利益一覧'), '<span class="w-4 text-center text-sm leading-none">💹</span>')}
         ` : ''}
 
         ${heading('回覧')}

@@ -59,7 +59,7 @@ export async function ocrAmount(env: any, data: ArrayBuffer, name: string, type?
 }
 
 // R2 のファイルを読み取る
-async function ocrR2(env: any, key: string, name: string): Promise<OcrResult> {
+export async function ocrR2(env: any, key: string, name: string): Promise<OcrResult> {
   const obj = await env.R2.get(key)
   if (!obj) return { amount: null, vendor: null, error: 'ファイルが見つかりません' }
   return ocrAmount(env, await obj.arrayBuffer(), name, obj.httpMetadata?.contentType)
@@ -274,7 +274,11 @@ export async function catchUpAmounts(env: any, limit = 2, opts: { all?: boolean 
 // 画面を開いたついでに裏で少しだけ読む（画面の表示は待たせない）
 export function catchUpInBackground(c: any, limit = 2): void {
   if (!ocrConfigured(c.env)) return
-  const p = (async () => { try { await catchUpAmounts(c.env, limit) } catch (e) { console.error('[amount] catch-up', e) } })()
+  const p = (async () => {
+    try { await catchUpAmounts(c.env, limit) } catch (e) { console.error('[amount] catch-up', e) }
+    // 試作：元請の見積額・管理組合宛の請求額も少しずつ記録する（画面には出さない）
+    try { const m = await import('./motouke-margin'); await m.readMotoukeMargins(c.env, 1) } catch (e) { console.error('[motouke-margin] catch-up', e) }
+  })()
   try { c.executionCtx.waitUntil(p) } catch { /* ローカル等 */ }
 }
 

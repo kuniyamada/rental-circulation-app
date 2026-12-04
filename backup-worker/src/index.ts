@@ -78,6 +78,7 @@ const BACKUP_TABLES = [
   'reminder_settings',
   'roles',
   'lineworks_config',
+  'motouke_margins',
 ] as const
 
 const R2_PREFIX = 'backups/'
