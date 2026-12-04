@@ -13,6 +13,7 @@ import { isProtoUser } from '../lib/proto-access'
 import { jst } from '../lib/notify-log'
 import { ocrConfigured } from '../lib/invoice-amount'
 import links from './proto-links'
+import annual, { annualCsv } from './proto-annual'
 import { MOTOUKE_TARGET_WHERE, readMotoukeMargins, readMotoukeOne, countMotoukeUnread, saveMotoukeManual, resetMotoukeField, effectiveFile } from '../lib/motouke-margin'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
@@ -482,6 +483,9 @@ proto.post('/motouke/:id', async (c) => {
 
 // 回覧と台帳のつなぎ（同じ「山崎さんだけ」の入口の中）
 proto.route('/links', links)
+// 年間推移表（予定→実績）
+proto.get('/annual.csv', (c) => annualCsv(c))
+proto.route('/annual', annual)
 
 export { resetMotoukeField }
 export default proto
