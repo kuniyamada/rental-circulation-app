@@ -3419,19 +3419,20 @@ applications.get('/:id', async (c) => {
       ${replCanAny && !replPreview ? `
       <div id="replace-modal" class="hidden fixed inset-0 z-50 bg-black/40 items-center justify-center p-4">
         <form method="POST" action="/applications/${id}/replace-attachment" enctype="multipart/form-data" id="replace-form"
-              class="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[94vh] overflow-auto p-5 space-y-4">
+              class="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden">
+          <div class="flex-1 min-h-0 overflow-auto p-5 space-y-3">
           <input type="hidden" name="attachment_id" id="replace-att-id">
           <div class="flex items-start justify-between gap-3">
             <h3 class="text-lg font-bold text-gray-800">🔁 <span id="replace-label"></span> を差し替える</h3>
             <button type="button" onclick="closeReplace()" class="text-gray-400 hover:text-gray-600 text-2xl leading-none">×</button>
           </div>
           <p class="text-sm text-gray-600">今のファイル：<span id="replace-old" class="font-semibold text-gray-800"></span></p>
-          <label id="replace-drop" class="block border-2 border-dashed border-[#AECBE5] rounded-xl p-6 text-center cursor-pointer hover:bg-[#EEF4FA] transition">
+          <label id="replace-drop" class="block border-2 border-dashed border-[#AECBE5] rounded-xl p-4 text-center cursor-pointer hover:bg-[#EEF4FA] transition">
             <input type="file" name="file" id="replace-file" accept=".pdf,.jpg,.jpeg,.png" class="hidden">
             <span id="replace-pick" class="text-[#396999] font-semibold">📂 新しいファイルを選ぶ</span>
             <span class="block text-xs text-gray-400 mt-1">PDF・JPG・PNG（10MBまで）</span>
           </label>
-          <div id="replace-preview" class="hidden border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 55vh;">
+          <div id="replace-preview" class="hidden border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: max(200px, calc(94vh - 400px));">
             <iframe id="replace-frame" class="w-full h-full" title="新しいファイル"></iframe>
             <div id="replace-imgwrap" class="hidden w-full h-full overflow-auto"><img id="replace-img" class="max-w-full mx-auto" alt="新しいファイル"></div>
           </div>
@@ -3446,7 +3447,8 @@ applications.get('/:id', async (c) => {
               : '差し替えたあと「✏ 編集して再申請する」で出し直してください（差し替えたファイルが引き継がれます）。'}
             元のファイルは履歴に残ります。
           </p>
-          <div class="flex justify-end gap-2">
+          </div>
+          <div id="replace-footer" class="flex justify-end gap-2 px-5 py-3 border-t border-gray-100 bg-white">
             <button type="button" onclick="closeReplace()" class="px-4 py-2 rounded-lg border border-gray-300 text-sm text-gray-600 hover:bg-gray-50">やめる</button>
             <button type="submit" id="replace-submit" disabled class="px-5 py-2 rounded-lg bg-[#396999] hover:bg-[#2E5580] text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">🔁 差し替える</button>
           </div>
