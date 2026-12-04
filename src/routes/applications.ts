@@ -1386,7 +1386,8 @@ applications.get('/new', async (c) => {
               var OCR_ON = ${ocrConfigured(c.env) ? 'true' : 'false'}
               var touched = false
               var vInput = document.getElementById('vendorNameInput'), vAi = document.getElementById('vendorNameAi'), vTouched = false
-              vInput.addEventListener('input', function () { vTouched = true })
+              vInput.addEventListener('input', function () { vTouched = true; if (typeof applyOwnVendorFee === 'function') applyOwnVendorFee() })
+              setTimeout(function () { if (typeof applyOwnVendorFee === 'function') applyOwnVendorFee() }, 450)
               function digits(v) { return String(v || '').replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0) }).replace(/[^0-9]/g, '') }
               function fmt(v) { var d = digits(v); return d ? Number(d).toLocaleString() : '' }
               input.addEventListener('input', function () { touched = true; var pos = input.value.length; input.value = fmt(input.value) })
@@ -1403,7 +1404,7 @@ applications.get('/new', async (c) => {
                 fetch('/applications/ocr-amount', { method: 'POST', body: fd, credentials: 'same-origin' })
                   .then(function (r) { return r.json().catch(function () { return { error: '読み取りAPIの返事を読めませんでした（' + r.status + '）' } }) })
                   .then(function (j) {
-                    if (j && j.vendor && !(vTouched && vInput.value.trim())) { vInput.value = j.vendor; vAi.value = j.vendor }
+                    if (j && j.vendor && !(vTouched && vInput.value.trim())) { vInput.value = j.vendor; vAi.value = j.vendor; if (typeof applyOwnVendorFee === 'function') applyOwnVendorFee() }
                     if (touched && digits(input.value)) { st.textContent = ''; return }
                     if (j && j.amount > 0) {
                       input.value = Number(j.amount).toLocaleString(); ai.value = String(j.amount)
@@ -1578,6 +1579,7 @@ applications.get('/new', async (c) => {
             <p id="feeNoneMsg" class="hidden text-xs text-gray-600 mt-1.5 bg-gray-50 border border-gray-200 rounded px-2 py-1.5">ℹ️ 手数料なし（0円）として申請されます</p>
             <p id="feeRegulationMsg" class="hidden text-xs text-gray-600 mt-1.5 bg-gray-50 border border-gray-200 rounded px-2 py-1.5">ℹ️ 手数料は「規定の通り」として申請されます（定期点検のみ使用してください）</p>
           </div>
+          <p id="ownVendorFeeNote" class="hidden text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">ℹ️ 請求業者が当社（東京ディフェンス）のため、振込手数料の欄はありません（手数料「なし」で申請します）</p>
 
           <!-- 回覧・承認先 -->
           <div class="border border-purple-200 bg-purple-50 rounded-lg p-4 space-y-4">
@@ -2428,6 +2430,7 @@ applications.get('/new', async (c) => {
         // 請求書追加UIの表示を更新
         updateInvoiceExtraUI()
         updateReviewerPreview()
+        applyOwnVendorFee()
       }
 
       // 支払先 → Step3 (最終承認先) の自動連動
@@ -2577,6 +2580,38 @@ applications.get('/new', async (c) => {
         } else {
           profitDisplay.classList.add('hidden')
           profitDisplay.classList.remove('grid')
+        }
+      }
+
+      // 請求業者が当社（東京ディフェンス／TD）なら振込手数料は無いので、手数料欄を隠して「なし」で申請する
+      var ownFeeAuto = false
+      function isOwnVendorName(v) {
+        var n = String(v || '').toUpperCase()
+        var drop = [' ', '　', '株式会社', '㈱', '(株)', '（株）', '・']
+        for (var i = 0; i < drop.length; i++) n = n.split(drop[i]).join('')
+        n = n.split('Ｔ').join('T').split('Ｄ').join('D')
+        return n === 'TD' || n.indexOf('東京ディフェンス') >= 0
+      }
+      function applyOwnVendorFee() {
+        var pay = document.getElementById('paymentTargetHidden')?.value || ''
+        var box = document.getElementById('amountFields')
+        var note = document.getElementById('ownVendorFeeNote')
+        var vIn = document.getElementById('vendorNameInput')
+        if (!box) return
+        var own = pay === 'kumiai' && !!vIn && isOwnVendorName(vIn.value)
+        if (own) {
+          box.classList.add('hidden')
+          note?.classList.remove('hidden')
+          var none = document.querySelector('input[name="fee_type"][value="none"]')
+          if (none && !none.checked) { none.checked = true; ownFeeAuto = true; updateFeeTypeUI() }
+        } else {
+          note?.classList.add('hidden')
+          if (pay === 'kumiai') box.classList.remove('hidden')
+          if (ownFeeAuto) {
+            document.querySelectorAll('input[name="fee_type"]').forEach(function (r) { r.checked = false })
+            ownFeeAuto = false
+            updateFeeTypeUI()
+          }
         }
       }
 
@@ -2786,6 +2821,16 @@ applications.post('/ocr-amount', async (c) => {
   return c.json({ amount: r.amount, vendor: r.vendor, error: r.error || null })
 })
 
+// 請求業者が当社（東京ディフェンス株式会社／東京ディフェンス㈱／TD）か
+function isOwnCompanyVendor(v: any): boolean {
+  const one = Array.isArray(v) ? v[0] : v
+  const n = String(one || '').toUpperCase()
+    .replace(/[\s\u3000・]/g, '')
+    .replace(/株式会社|㈱|\(株\)|（株）/g, '')
+    .replace(/Ｔ/g, 'T').replace(/Ｄ/g, 'D')
+  return n === 'TD' || n.includes('東京ディフェンス')
+}
+
 // 画面から送られた請求金額を、保存する値と種類（ok=AIが読んだまま / manual=手で入力）にする
 function amountFromBody(body: any): { amount: number | null; status: string | null } {
   const one = (v: any) => Array.isArray(v) ? v[0] : v
@@ -2846,6 +2891,10 @@ applications.post('/', async (c) => {
     }
   }
 
+  // 請求業者が当社なら振込手数料は無い → 手数料「なし」で保存（画面でも欄を隠している）
+  if (body.payment_target === 'kumiai' && !fromMotoukeId && isOwnCompanyVendor(body.vendor_name)) {
+    body.fee_type = 'none'; body.budget_amount = ''; body.commission_rate = ''
+  }
   // 手数料バリデーション（管理組合の場合、種別3択(amount/rate/none)の必須チェック）
   //   元請セット申請Bは金額自動設定のためスキップ
   if (body.payment_target !== 'td' && !fromMotoukeId) {
@@ -5231,6 +5280,9 @@ applications.post('/:id/resubmit', async (c) => {
     : (editedTdType === 'motouke' ? orig.gyosha_amount : null)
   // 手数料：画面で選んだ種別（円／％／なし）どおりに保存する（新規申請と同じ考え方）
   //   以前は入力欄が空だと元の申請の値を引き継いでいたため、「なし」に直しても 10% などが残る不具合があった
+  if (editedPaymentTarget === 'kumiai' && isOwnCompanyVendor(body.vendor_name)) {
+    body.fee_type = 'none'; body.budget_amount = ''; body.commission_rate = ''
+  }
   const resubFeeType = String(body.fee_type || '')
   const resubRawBudget = parseInt(String(body.budget_amount || '0').replace(/,/g, '')) || 0
   const resubRawCommission = body.commission_rate !== undefined && body.commission_rate !== '' ? parseFloat(body.commission_rate) : null
