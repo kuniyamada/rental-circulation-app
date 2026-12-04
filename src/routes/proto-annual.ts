@@ -1,7 +1,8 @@
 /**
  * 試作：年間推移表（予定 → 実績）（山崎さん 049 だけ。/proto の中なので、ほかの人は「見つかりません」）
  *   /proto/annual?year=2026   全物件を同じ 1月〜12月 の列に並べる（Q: A案）。物件ごとの決算月に「決」の印
- *   /proto/annual.csv         CSV
+ *   /proto/annual.csv         CSV（今の見方で、月ごとに 状態・予定・実績）
+ *   金額：すべて税込（台帳×1.1）。見方＝業者への支払い／組合への請求／当社の利幅。合計は 当社が払う分／組合が直接払う分（参考）
  *   予定 … 業者契約台帳（vendor_contracts.months）
  *   実績 … 回覧と台帳のつなぎ（contract_links, status='linked'）の実施月と金額
  *   回覧の記録が始まった月より前は実績が無いので「記録前」（未着の扱いにしない）
@@ -28,10 +29,24 @@ type Contract = {
   cost_ex: number | null; billing_ex: number | null; times_per_year: number | null; months: string | null; fiscal_month: number | null
 }
 type Act = { id: number; application_id: number; contract_id: number; work_month: string; amount: number | null; note: string | null
-  application_number: string; invoice_amount: number | null; vendor_name: string | null }
+  application_number: string; invoice_amount: number | null; vendor_name: string | null; td_type: string | null
+  mm_vendor: number | null; mm_kumiai: number | null; mm_estimate: number | null; link_n: number
+  cost: number | null; billing: number | null; billFromEst: boolean }
 
+// 見方（Q3: A）：業者への支払い／組合への請求／当社の利幅。金額はすべて税込（Q2: A。台帳は×1.1）
+export type View = 'cost' | 'billing' | 'margin'
+const VIEWS: Record<View, { label: string; short: string; icon: string; tip: string }> = {
+  cost:    { label: '業者への支払い', short: '支払い', icon: '💴', tip: '業者の金額（台帳の業者の金額×1.1／業者の請求書）' },
+  billing: { label: '組合への請求',   short: '請求', icon: '🧾', tip: '管理組合への請求額（台帳の組合請求額×1.1／当社の請求書・元請は組合宛請求書か見積）' },
+  margin:  { label: '当社の利幅',     short: '利幅', icon: '📈', tip: '組合への請求 − 業者への支払い（当社元請・委託費内・外注のみ）' },
+}
+const HAS_MARGIN = (t: string) => t === 'motouke' || t === 'itakunai' || t === 'shitauke'
+// 合計を分ける（Q4: A）：組合直接は当社のお金ではないので「参考」として別に
+const isKumichoku = (t: string) => t === 'kumichoku'
+
+type Money = { cost: number | null; billing: number | null; margin: number | null }
 type CellKind = 'done' | 'extra' | 'plan' | 'now' | 'wait' | 'late' | 'before' | 'empty'
-type Cell = { kind: CellKind; amount: number | null; diff: boolean; acts: Act[]; expected: number | null; fiscal: boolean; title: string }
+type Cell = { kind: CellKind; acts: Act[]; plan: Money | null; act: Money | null; fiscal: boolean; month: number }
 
 function monthsOf(c: Contract): number[] {
   return String(c.months || '').split(',').map((m) => parseInt(m)).filter((m) => m >= 1 && m <= 12)
@@ -40,11 +55,42 @@ function typeBadge(t: string): string {
   const ct = (CONTRACT_TYPES as any)[t] || CONTRACT_TYPES.unknown
   return `<span class="inline-block text-[10px] px-1 py-px rounded border ${ct.cls}">${esc(ct.label)}</span>`
 }
-// 実績1件の金額と、くらべる予定額（業者からの請求→業者の金額×1.1／当社からの請求→組合請求額×1.1）
-function actAmount(a: Act): number | null { return a.amount != null ? Number(a.amount) : a.invoice_amount != null ? Number(a.invoice_amount) : null }
-function actExpected(a: Act, c: Contract): number | null {
-  const base = isTdVendor(a.vendor_name) ? c.billing_ex : c.cost_ex
-  return base != null && base > 0 ? Math.round(base * 1.1) : null
+const tax = (v: number | null | undefined) => v != null && v > 0 ? Math.round(Number(v) * 1.1) : null
+
+// 台帳の1回分の予定額（税込）
+function planMoney(c: Contract): Money {
+  const cost = tax(c.cost_ex)
+  const billing = tax(c.billing_ex)
+  const margin = HAS_MARGIN(c.contract_type) && cost != null && billing != null ? billing - cost : null
+  return { cost, billing, margin }
+}
+
+// 実績1件の「支払い」「請求」：
+//   元請 … 支払い＝業者の請求書（利益一覧で直した額があればそれ）、請求＝組合宛請求書（無ければ見積で仮）
+//   当社からの請求（業者名が当社）… 請求側の金額／それ以外 … 支払い側の金額
+function actSides(a: Act): Act {
+  const base = a.amount != null ? Number(a.amount) : a.invoice_amount != null ? Number(a.invoice_amount) : null
+  let cost: number | null = null, billing: number | null = null, billFromEst = false
+  if (a.td_type === 'motouke') {
+    const appCost = a.mm_vendor != null ? Number(a.mm_vendor) : a.invoice_amount != null ? Number(a.invoice_amount) : null
+    cost = a.amount != null ? Number(a.amount) : appCost
+    const billTotal = a.mm_kumiai != null ? Number(a.mm_kumiai) : a.mm_estimate != null ? Number(a.mm_estimate) : null
+    billFromEst = a.mm_kumiai == null && a.mm_estimate != null
+    if (billTotal != null) {
+      if ((a.link_n || 1) <= 1) billing = billTotal
+      else if (appCost && cost != null) billing = Math.round(billTotal * cost / appCost)
+    }
+  } else if (isTdVendor(a.vendor_name)) {
+    billing = base
+  } else {
+    cost = base
+  }
+  return { ...a, cost, billing, billFromEst }
+}
+function sumMoney(as: Act[]): Money {
+  const sum = (k: 'cost' | 'billing') => as.every((a) => a[k] != null) ? as.reduce((s, a) => s + (a[k] || 0), 0) : null
+  const cost = sum('cost'), billing = sum('billing')
+  return { cost, billing, margin: cost != null && billing != null ? billing - cost : null }
 }
 
 async function build(db: D1Database, year: number) {
@@ -54,13 +100,17 @@ async function build(db: D1Database, year: number) {
     WHERE vc.is_active = 1
     ORDER BY COALESCE(m.mansion_number, vc.mansion_number), vc.id
   `).all()).results as any as Contract[]
-  const acts = (await db.prepare(`
-    SELECT cl.id, cl.application_id, cl.contract_id, cl.work_month, cl.amount, cl.note, a.application_number, a.invoice_amount, a.vendor_name
+  const rawActs = (await db.prepare(`
+    SELECT cl.id, cl.application_id, cl.contract_id, cl.work_month, cl.amount, cl.note, a.application_number, a.invoice_amount, a.vendor_name, a.td_type,
+      mm.vendor_amount AS mm_vendor, mm.kumiai_amount AS mm_kumiai, mm.estimate_amount AS mm_estimate,
+      (SELECT COUNT(*) FROM contract_links x WHERE x.application_id = cl.application_id AND x.status = 'linked') AS link_n
     FROM contract_links cl JOIN applications a ON a.id = cl.application_id
+    LEFT JOIN motouke_margins mm ON mm.application_id = a.id
     WHERE cl.status = 'linked' AND cl.contract_id IS NOT NULL AND cl.work_month LIKE ?
       AND COALESCE(a.is_test, 0) = 0 AND a.status <> 'withdrawn'
     ORDER BY cl.work_month, cl.id
   `).bind(`${year}-%`).all()).results as any as Act[]
+  const acts = rawActs.map(actSides)
   const missing = (await db.prepare(`
     SELECT cl.id, cl.note, a.id AS app_id, a.application_number, a.account_item, a.vendor_name, a.invoice_amount, a.created_at, m.mansion_number, m.name AS mansion_name
     FROM contract_links cl JOIN applications a ON a.id = cl.application_id LEFT JOIN mansions m ON m.id = a.mansion_id
@@ -78,56 +128,83 @@ async function build(db: D1Database, year: number) {
 
   const rows = contracts.map((c) => {
     const ms = monthsOf(c)
+    const pm = planMoney(c)
     const cells: Cell[] = MONTHS.map((m) => {
       const ym = `${year}-${pad2(m)}`
       const planned = ms.includes(m)
       const as = byKey.get(c.id + '|' + ym) || []
       const fiscal = c.fiscal_month === m
-      if (as.length) {
-        const amount = as.reduce((s, a) => s + (actAmount(a) || 0), 0)
-        const exps = as.map((a) => actExpected(a, c))
-        const expected = exps.every((e) => e != null) ? exps.reduce((s, e) => s + (e || 0), 0) : null
-        const diff = expected != null && expected > 0 && Math.abs(amount - expected) / expected > 0.1
-        const title = `${planned ? '予定どおり実績あり' : '予定外の月に実績'}：${as.map((a) => a.application_number + ' ' + yen(actAmount(a)) + '円').join('、')}${expected != null ? `（台帳の金額×1.1＝${yen(expected)}円${diff ? '・1割以上の差' : ''}）` : ''}`
-        return { kind: planned ? 'done' : 'extra', amount, diff, acts: as, expected, fiscal, title }
-      }
-      if (!planned) return { kind: 'empty', amount: null, diff: false, acts: [], expected: null, fiscal, title: '' }
-      const exp = c.cost_ex ? Math.round(c.cost_ex * 1.1) : null
-      const planTitle = `予定：${c.work_name}${exp ? ` 業者 ${yen(exp)}円` : ''}${c.billing_ex ? `／組合請求 ${yen(Math.round(c.billing_ex * 1.1))}円` : ''}（税込）`
+      const plan = planned ? pm : null
+      if (as.length) return { kind: planned ? 'done' : 'extra', acts: as, plan, act: sumMoney(as), fiscal, month: m }
+      if (!planned) return { kind: 'empty', acts: [], plan: null, act: null, fiscal, month: m }
       let kind: CellKind
       if (ym < dataStart) kind = 'before'
       else if (ym > nowYm) kind = 'plan'
       else if (ym === nowYm) kind = 'now'
       else if (ym === prevYm) kind = 'wait'
       else kind = 'late'
-      const label: Record<string, string> = { before: '（回覧の記録前）', plan: '', now: '（今月）', wait: '（請求待ち：先月分）', late: '（実績がまだありません）' }
-      return { kind, amount: null, diff: false, acts: [], expected: exp, fiscal, title: planTitle + label[kind] }
+      return { kind, acts: [], plan, act: null, fiscal, month: m }
     })
     const planCnt = ms.length
     const doneCnt = cells.filter((x) => x.kind === 'done').length
-    const actTotal = cells.reduce((s, x) => s + (x.amount || 0), 0)
     const late = cells.some((x) => x.kind === 'late')
     const extra = cells.some((x) => x.kind === 'extra')
-    const diff = cells.some((x) => x.diff)
-    return { c, cells, planCnt, doneCnt, actTotal, late, extra, diff }
+    return { c, pm, cells, planCnt, doneCnt, late, extra }
   })
   return { rows, missing, dataStart, nowYm }
 }
 
-function cellHtml(x: Cell): string {
+// 見方ごとの数字
+function isDiff(x: Cell, v: View): boolean {
+  if (!x.act || !x.plan) return false
+  const a = x.act[v], p = x.plan[v]
+  return a != null && p != null && Math.abs(p) > 0 && Math.abs(a - p) / Math.abs(p) > 0.1
+}
+function rowTotals(r: { cells: Cell[] }, v: View) {
+  let plan = 0, planHas = false, act = 0, actHas = false, actPlan = 0, unknown = false
+  for (const x of r.cells) {
+    if (x.plan && x.plan[v] != null) { plan += x.plan[v] as number; planHas = true }
+    if (x.act) {
+      if (x.act[v] != null) { act += x.act[v] as number; actHas = true; actPlan += x.plan && x.plan[v] != null ? x.plan[v] as number : 0 }
+      else unknown = true
+    }
+  }
+  return { plan: planHas ? plan : null, act: actHas ? act : null, diff: actHas ? act - actPlan : null, unknown }
+}
+
+function cellTitle(x: Cell, c: Contract, v: View): string {
+  const y = (n: number | null | undefined) => n != null ? yen(n) + '円' : '—'
+  const plan = x.plan ? `予定（税込）：業者 ${y(x.plan.cost)}／組合請求 ${y(x.plan.billing)}${x.plan.margin != null ? '／利幅 ' + y(x.plan.margin) : ''}` : ''
+  if (x.acts.length) {
+    const lines = x.acts.map((a) => `${a.application_number}：業者 ${y(a.cost)}／組合請求 ${y(a.billing)}${a.billFromEst ? '（見積で仮）' : ''}`)
+    return `${x.kind === 'done' ? '予定どおり実績あり' : '予定外の月の実績'}\n${lines.join('\n')}${plan ? '\n' + plan : ''}${isDiff(x, v) ? '\n※予定と1割以上の差' : ''}${x.act && x.act[v] == null ? '\n※この見方の金額はまだ分かりません' : ''}`
+  }
+  const label: Record<string, string> = { before: '（回覧の記録前）', plan: '', now: '（今月）', wait: '（請求待ち：先月分）', late: '（予定月を過ぎて実績なし）' }
+  return `${c.work_name} ${x.month}月 ${plan}${label[x.kind] || ''}${x.plan && x.plan[v] == null ? '\n※台帳にこの見方の金額がありません' : ''}`
+}
+
+function cellHtml(x: Cell, c: Contract, v: View): string {
   const fiscal = x.fiscal ? '<span class="absolute top-0 right-0.5 text-[9px] font-bold text-purple-600" title="決算月">決</span>' : ''
-  const wrap = (cls: string, inner: string) => `<td class="relative px-1 py-0.5 text-center text-[11px] leading-tight whitespace-nowrap border-l border-gray-100 ${cls} ${x.fiscal ? 'ring-1 ring-inset ring-purple-300' : ''}" title="${esc(x.title)}">${fiscal}${inner}</td>`
+  const tag = (t: string, cls: string) => `<span class="absolute top-0 left-0.5 text-[9px] font-bold ${cls}">${t}</span>`
+  const wrap = (cls: string, inner: string, extraTag = '') => `<td class="relative px-1 py-0.5 text-right text-[11px] leading-tight whitespace-nowrap tabular-nums border-l border-gray-100 ${cls} ${x.fiscal ? 'ring-1 ring-inset ring-purple-300' : ''}" title="${esc(cellTitle(x, c, v))}">${fiscal}${extraTag}${inner}</td>`
   if (x.kind === 'done' || x.kind === 'extra') {
     const link = x.acts.length === 1 ? `/applications/${x.acts[0].application_id}` : `/proto/links/${x.acts[0].application_id}`
-    return wrap(x.kind === 'done' ? 'bg-emerald-50' : 'bg-amber-50',
-      `<a href="${link}" class="tabular-nums font-semibold ${x.kind === 'done' ? 'text-emerald-800' : 'text-amber-800'} hover:underline">${yen(x.amount)}</a>${x.acts.length > 1 ? `<div class="text-[9px] text-gray-500">${x.acts.length}件</div>` : ''}${x.diff ? '<div class="text-[9px] text-red-600 font-bold">金額差</div>' : ''}${x.kind === 'extra' ? '<div class="text-[9px] text-amber-700">予定外</div>' : ''}`)
+    const val = x.act ? x.act[v] : null
+    const est = v !== 'cost' && x.acts.some((a) => a.billFromEst)
+    const txt = val != null ? yen(val) : '済'
+    const color = x.kind === 'done' ? (val != null && val < 0 ? 'text-red-600' : 'text-emerald-800') : 'text-amber-800'
+    const marks = (x.acts.length > 1 ? tag(x.acts.length + '件', 'text-gray-500') : x.kind === 'extra' ? tag('外', 'text-amber-700') : est ? tag('仮', 'text-gray-500') : '')
+    return wrap(`${x.kind === 'done' ? 'bg-emerald-50' : 'bg-amber-50'} ${isDiff(x, v) ? 'outline outline-1 -outline-offset-1 outline-red-400' : ''}`,
+      `<a href="${link}" class="font-bold ${color} hover:underline">${txt}</a>`, marks)
   }
-  if (x.kind === 'plan') return wrap('', '<span class="text-sky-500">○</span>')
-  if (x.kind === 'now') return wrap('bg-sky-50', '<span class="text-sky-700 font-semibold">○今月</span>')
-  if (x.kind === 'wait') return wrap('bg-yellow-50', '<span class="text-yellow-700 font-semibold">待ち</span>')
-  if (x.kind === 'late') return wrap('bg-red-50', '<span class="text-red-600 font-bold">未</span>')
-  if (x.kind === 'before') return wrap('', '<span class="text-gray-300">○</span>')
-  return wrap('', '')
+  if (x.kind === 'empty') return wrap('', '')
+  const p = x.plan ? x.plan[v] : null
+  const txt = p != null ? yen(p) : '<span class="text-[10px]">○</span>'
+  if (x.kind === 'plan') return wrap('', `<span class="text-gray-400">${txt}</span>`)
+  if (x.kind === 'before') return wrap('', `<span class="text-gray-300">${txt}</span>`)
+  if (x.kind === 'now') return wrap('bg-sky-50', `<span class="text-sky-700">${txt}</span>`, tag('今', 'text-sky-700'))
+  if (x.kind === 'wait') return wrap('bg-yellow-50', `<span class="text-yellow-700">${txt}</span>`, tag('待', 'text-yellow-700'))
+  return wrap('bg-red-50', `<span class="text-red-600 font-semibold">${txt}</span>`, tag('未', 'text-red-600'))
 }
 
 annual.get('/', async (c) => {
@@ -138,10 +215,11 @@ annual.get('/', async (c) => {
   const q = (c.req.query('q') || '').trim()
   const type = c.req.query('type') || ''
   const flag = c.req.query('flag') || ''
+  const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
   const { rows, missing, dataStart, nowYm } = await build(db, year)
   const shown = rows.filter((r) => {
     if (type && r.c.contract_type !== type) return false
-    if (flag === 'issue' && !(r.late || r.extra || r.diff)) return false
+    if (flag === 'issue' && !(r.late || r.extra || r.cells.some((x) => isDiff(x, view)))) return false
     if (flag === 'late' && !r.late) return false
     if (flag === 'done' && !r.doneCnt) return false
     if (q) {
@@ -157,17 +235,29 @@ annual.get('/', async (c) => {
   const nLate = all.filter((x) => x.kind === 'late').length
   const nWait = all.filter((x) => x.kind === 'wait').length
   const nExtra = all.filter((x) => x.kind === 'extra').length
-  const nDiff = all.filter((x) => x.diff).length
-  const monthSum = MONTHS.map((_, i) => shown.reduce((s, r) => s + (r.cells[i].amount || 0), 0))
-  const monthPlan = MONTHS.map((_, i) => shown.filter((r) => ['done', 'plan', 'now', 'wait', 'late', 'before'].includes(r.cells[i].kind)).length)
-  const monthDone = MONTHS.map((_, i) => shown.filter((r) => r.cells[i].kind === 'done' || r.cells[i].kind === 'extra').length)
+  const nDiff = all.filter((x) => isDiff(x, view)).length
+  // 月ごと・グループごとの合計（Q4: A：当社が払う分／組合が直接払う分（参考））
+  type G = { planM: number[]; actM: number[]; planHas: boolean[]; actHas: boolean[]; plan: number; act: number; actPlan: number; planAny: boolean; actAny: boolean; doneN: number[]; planN: number[] }
+  const newG = (): G => ({ planM: MONTHS.map(() => 0), actM: MONTHS.map(() => 0), planHas: MONTHS.map(() => false), actHas: MONTHS.map(() => false), plan: 0, act: 0, actPlan: 0, planAny: false, actAny: false, doneN: MONTHS.map(() => 0), planN: MONTHS.map(() => 0) })
+  const gCo = newG(), gKu = newG()
+  for (const r of shown) {
+    const g = isKumichoku(r.c.contract_type) ? gKu : gCo
+    r.cells.forEach((x, i) => {
+      if (x.plan) { g.planN[i]++; if (x.plan[view] != null) { g.planM[i] += x.plan[view] as number; g.planHas[i] = true; g.plan += x.plan[view] as number; g.planAny = true } }
+      if (x.act) {
+        g.doneN[i]++
+        if (x.act[view] != null) { g.actM[i] += x.act[view] as number; g.actHas[i] = true; g.act += x.act[view] as number; g.actAny = true; g.actPlan += x.plan && x.plan[view] != null ? x.plan[view] as number : 0 }
+      }
+    })
+  }
+  const viewLabel = VIEWS[view].label
 
   const qs = (o: Record<string, string>) => {
-    const p = new URLSearchParams({ year: String(year), ...(q ? { q } : {}), ...(type ? { type } : {}), ...(flag ? { flag } : {}), ...o })
+    const p = new URLSearchParams({ year: String(year), ...(view !== 'cost' ? { view } : {}), ...(q ? { q } : {}), ...(type ? { type } : {}), ...(flag ? { flag } : {}), ...o })
     for (const [k, v] of [...p.entries()]) if (!v) p.delete(k)
     return p.toString()
   }
-  const flagBtn = (v: string, label: string) => `<a href="/proto/annual?${qs({ flag: v })}" class="px-3 py-1.5 rounded-full text-xs border ${flag === v ? 'bg-[#396999] text-white border-[#396999]' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}">${label}</a>`
+  const flagBtn = (v: string, label: string) => `<a href="/proto/annual?${qs({ flag: v })}" class="px-2.5 py-1 rounded-full text-xs border whitespace-nowrap ${flag === v ? 'bg-[#396999] text-white border-[#396999]' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}">${label}</a>`
   const card = (label: string, val: string, cls = '') => `<div class="bg-white rounded-xl border border-gray-100 shadow-sm px-4 py-3"><div class="text-xs text-gray-500">${label}</div><div class="text-lg font-bold ${cls}">${val}</div></div>`
 
   // 物件ごとにまとめる（見出し行）
@@ -177,16 +267,23 @@ annual.get('/', async (c) => {
     let head = ''
     if (mk !== lastM) {
       lastM = mk
-      head = `<tr class="bg-gray-100"><td colspan="15" class="sticky left-0 px-2 py-0.5 text-[11px] font-bold text-gray-700"><span class="text-gray-400 mr-1">${no3(r.c.m_no ?? r.c.mansion_number)}</span>${esc(short(r.c.m_name || r.c.mansion_name_raw))}${r.c.fiscal_month ? `<span class="ml-2 text-[11px] font-semibold text-purple-600">決算 ${r.c.fiscal_month}月</span>` : ''}</td></tr>`
+      head = `<tr class="bg-gray-100"><td colspan="16" class="sticky left-0 px-2 py-0.5 text-[11px] font-bold text-gray-700"><span class="text-gray-400 mr-1">${no3(r.c.m_no ?? r.c.mansion_number)}</span>${esc(short(r.c.m_name || r.c.mansion_name_raw))}${r.c.fiscal_month ? `<span class="ml-2 text-[11px] font-semibold text-purple-600">決算 ${r.c.fiscal_month}月</span>` : ''}</td></tr>`
     }
     return head + `
       <tr class="border-t border-gray-100 hover:bg-gray-50/50">
         <td class="sticky left-0 z-10 bg-white px-2 py-0.5 text-xs w-[330px] min-w-[330px] max-w-[330px] border-r border-gray-200" title="${esc(r.c.work_name)}・${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}">
           <div class="flex items-center gap-1 whitespace-nowrap overflow-hidden"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline shrink-0">${esc(r.c.work_name)}</a><span class="shrink-0">${typeBadge(r.c.contract_type)}</span>${r.late ? '<span class="shrink-0 text-[10px] text-red-600 font-bold">未あり</span>' : ''}<span class="text-gray-500 truncate">${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? `<span class="text-gray-400">・${esc(r.c.work_detail)}</span>` : ''}</span></div>
         </td>
-        ${r.cells.map(cellHtml).join('')}
-        <td class="px-2 py-0.5 text-center text-xs whitespace-nowrap border-l border-gray-200"><b class="${r.doneCnt >= r.planCnt && r.planCnt ? 'text-emerald-700' : ''}">${r.doneCnt}</b><span class="text-gray-400">/${r.planCnt}</span></td>
-        <td class="px-2 py-0.5 text-right text-xs tabular-nums whitespace-nowrap">${r.actTotal ? yen(r.actTotal) : '<span class="text-gray-300">—</span>'}</td>
+        ${r.cells.map((x) => cellHtml(x, r.c, view)).join('')}
+        ${(() => {
+          const t = rowTotals(r, view)
+          const ku = isKumichoku(r.c.contract_type)
+          const dash = '<span class="text-gray-300">—</span>'
+          return `<td class="px-2 py-0.5 text-center text-xs whitespace-nowrap border-l border-gray-200"><b class="${r.doneCnt >= r.planCnt && r.planCnt ? 'text-emerald-700' : ''}">${r.doneCnt}</b><span class="text-gray-400">/${r.planCnt}</span></td>
+        <td class="px-2 py-0.5 text-right text-xs tabular-nums whitespace-nowrap ${ku ? 'text-gray-400' : 'text-gray-600'}">${t.plan != null ? yen(t.plan) : '<span class="text-[10px] text-gray-300" title="台帳に金額がありません">金額なし</span>'}</td>
+        <td class="px-2 py-0.5 text-right text-xs tabular-nums whitespace-nowrap font-semibold ${ku ? 'text-gray-500' : ''}" title="${t.unknown ? 'この見方の金額が分からない実績があります' : ''}">${t.act != null ? yen(t.act) + (t.unknown ? '<span class="text-gray-400">+</span>' : '') : (t.unknown ? '<span class="text-gray-400">済</span>' : dash)}</td>
+        <td class="px-2 py-0.5 text-right text-xs tabular-nums whitespace-nowrap ${t.diff != null && t.diff < 0 ? 'text-sky-700' : t.diff != null && t.diff > 0 ? 'text-red-600' : 'text-gray-400'}" title="実績 − 実績のあった月の予定（予定外の月は予定0として計算）">${t.diff != null ? (t.diff > 0 ? '+' : '') + yen(t.diff) : dash}</td>`
+        })()}
       </tr>`
   }).join('')
 
@@ -215,23 +312,29 @@ annual.get('/', async (c) => {
     </div>
 
     <div class="flex items-center gap-1.5 flex-wrap">
+      <div class="inline-flex rounded-lg border border-gray-300 overflow-hidden text-xs mr-1" role="group" aria-label="金額の見方">
+        ${(Object.keys(VIEWS) as View[]).map((k) => `<a href="/proto/annual?${qs({ view: k === 'cost' ? '' : k })}" title="${esc(VIEWS[k].label + '：' + VIEWS[k].tip)}" class="px-2 py-1 whitespace-nowrap ${view === k ? 'bg-[#396999] text-white font-semibold' : 'bg-white text-gray-600 hover:bg-gray-50'} ${k !== 'cost' ? 'border-l border-gray-300' : ''}">${VIEWS[k].icon} ${VIEWS[k].short}</a>`).join('')}
+      </div>
       ${flagBtn('', 'すべて')}${flagBtn('issue', '⚠ 気になる行')}${flagBtn('late', '未着だけ')}${flagBtn('done', '実績がある行')}
       <details class="relative">
-        <summary class="list-none cursor-pointer px-2.5 py-1 rounded-full text-xs border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 select-none">ⓘ 見方</summary>
+        <summary class="list-none cursor-pointer px-2.5 py-1 rounded-full text-xs border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 select-none">ⓘ 表の見方</summary>
         <div class="absolute left-0 top-full mt-1 z-40 w-[560px] max-w-[90vw] bg-white border border-gray-200 rounded-lg shadow-lg p-3 text-xs text-gray-600 space-y-2">
-          <p>業者契約台帳の実施月を「予定（○）」、回覧と台帳のつなぎで決めた実施月・金額を「実績」として、全物件を同じ1月〜12月の列に並べます。回覧の記録は ${esc(dataStart.replace('-', '年'))}月から（それより前の予定は薄い○）。</p>
+          <p>業者契約台帳の実施月を「予定」、回覧と台帳のつなぎで決めた実施月・金額を「実績」として、全物件を同じ1月〜12月の列に並べます。<b>金額はすべて税込</b>（台帳の金額×1.1）。左上のボタンで「業者への支払い」「組合への請求」「当社の利幅」を切り替えます。回覧の記録は ${esc(dataStart.replace('-', '年'))}月から。</p>
           <div class="flex items-center gap-x-3 gap-y-1 flex-wrap">
-            <span><span class="text-sky-500">○</span> 予定</span>
-            <span><span class="px-1 bg-sky-50 text-sky-700">○今月</span></span>
-            <span><span class="px-1 bg-yellow-50 text-yellow-700">待ち</span>＝先月の予定（請求はこれから）</span>
-            <span><span class="px-1 bg-red-50 text-red-600 font-bold">未</span>＝予定月を過ぎて実績なし</span>
-            <span><span class="px-1 bg-emerald-50 text-emerald-800 font-semibold">金額</span>＝実績（予定どおり）</span>
-            <span><span class="px-1 bg-amber-50 text-amber-800 font-semibold">金額</span>＝予定外の月の実績</span>
-            <span><span class="text-red-600 font-bold">金額差</span>＝台帳の金額×1.1 と1割以上の差</span>
-            <span><span class="text-gray-300">○</span>＝回覧の記録前</span>
-            <span><span class="text-purple-600 font-bold">決</span>＝決算月</span>
+            <span><span class="text-gray-400 tabular-nums">12,000</span>＝予定額（薄い字）</span>
+            <span><span class="px-1 bg-emerald-50 text-emerald-800 font-bold">12,000</span>＝実績（予定どおり）</span>
+            <span><span class="px-1 bg-amber-50 text-amber-800 font-bold">12,000</span>＋<b class="text-amber-700">外</b>＝予定外の月の実績</span>
+            <span><span class="px-1 outline outline-1 outline-red-400">赤い枠</span>＝予定と1割以上の差</span>
+            <span><b class="text-sky-700">今</b>＝今月</span>
+            <span><b class="text-yellow-700">待</b>＝先月の予定（請求はこれから）</span>
+            <span><b class="text-red-600">未</b>＝予定月を過ぎて実績なし</span>
+            <span><span class="text-gray-300">薄い字</span>＝回覧の記録前</span>
+            <span><b class="text-gray-500">仮</b>＝組合請求を見積額で仮に計算</span>
+            <span><span class="text-gray-400">済</span>＝実績はあるが、この見方の金額は分からない</span>
+            <span><span class="text-[10px]">○</span>＝予定はあるが台帳に金額なし</span>
+            <span><b class="text-purple-600">決</b>＝決算月</span>
           </div>
-          <p class="text-gray-400">実績の金額は、つないだときに入れた金額（無ければ回覧の請求金額・税込）。金額差は、業者からの請求なら業者の金額×1.1、当社からの請求なら組合請求額×1.1 とくらべています。表の下に「台帳にない作業」の一覧があります。</p>
+          <p class="text-gray-400">右の列：回数＝実績のあった予定月／年間の予定回数、年間予定＝予定額の合計、実績＝実績額の合計、差＝実績 − 実績のあった月の予定（予定外の月は予定0。多いと赤・少ないと青）。下の合計は「当社が払う分」（当社元請・委託費内・外注・区分不明）と「組合が直接払う分（参考）」に分けています。実績のうち、業者からの請求は「支払い」、当社から組合への請求は「請求」の金額です（元請は組合宛請求書、無ければ見積額で仮）。表の下に「台帳にない作業」の一覧があります。</p>
         </div>
       </details>
       ${missing.length ? `<a href="#missingWorks" class="px-2.5 py-1 rounded-full text-xs border border-red-200 bg-red-50 text-red-700 hover:bg-red-100">⚠ 台帳にない作業 ${missing.length}件 ↓</a>` : ''}
@@ -242,7 +345,7 @@ annual.get('/', async (c) => {
           <option value="">区分：すべて</option>
           ${Object.entries(CONTRACT_TYPES).map(([k, v]) => `<option value="${k}" ${type === k ? 'selected' : ''}>${esc((v as any).label)}</option>`).join('')}
         </select>
-        <input type="text" name="q" value="${esc(q)}" placeholder="物件・作業・業者" class="w-44 px-2.5 py-1 border border-gray-300 rounded-lg text-xs">
+        <input type="text" name="q" value="${esc(q)}" placeholder="物件・作業・業者" class="w-36 px-2.5 py-1 border border-gray-300 rounded-lg text-xs">
         <button class="px-2.5 py-1 bg-[#396999] text-white rounded-lg text-xs">検索</button>
       </form>
     </div>
@@ -251,20 +354,29 @@ annual.get('/', async (c) => {
       <table class="w-full text-sm border-collapse">
         <thead class="bg-gray-50 text-xs text-gray-500 sticky top-0 z-20">
           <tr>
-            <th class="sticky left-0 z-30 bg-gray-50 px-2 py-1 text-left border-r border-gray-200">作業・区分・業者</th>
+            <th class="sticky left-0 z-30 bg-gray-50 px-2 py-1 text-left border-r border-gray-200">作業・区分・業者 <span class="font-normal text-[10px] text-[#396999]">（${esc(viewLabel)}・税込）</span></th>
             ${MONTHS.map((m) => `<th class="px-1 py-1 text-center w-[68px] border-l border-gray-100 ${year === curY && m === curM ? 'bg-sky-100 text-sky-800' : ''}">${m}月</th>`).join('')}
-            <th class="px-2 py-1 text-center whitespace-nowrap border-l border-gray-200" title="実績のあった予定月 / 年間の予定回数">実績/予定</th>
-            <th class="px-2 py-1 text-right whitespace-nowrap" title="実績の合計（税込）">実績計</th>
+            <th class="px-2 py-1 text-center whitespace-nowrap border-l border-gray-200" title="実績のあった予定月 / 年間の予定回数">回数</th>
+            <th class="px-2 py-1 text-right whitespace-nowrap" title="予定額の合計（税込）">年間予定</th>
+            <th class="px-2 py-1 text-right whitespace-nowrap" title="実績額の合計（税込）">実績</th>
+            <th class="px-2 py-1 text-right whitespace-nowrap" title="実績 − 実績のあった月の予定">差</th>
           </tr>
         </thead>
-        <tbody>${body || '<tr><td colspan="15" class="px-3 py-8 text-center text-gray-400">該当する台帳の行がありません</td></tr>'}</tbody>
+        <tbody>${body || '<tr><td colspan="17" class="px-3 py-8 text-center text-gray-400">該当する台帳の行がありません</td></tr>'}</tbody>
         <tfoot class="bg-gray-50 text-xs sticky bottom-0 z-20">
-          <tr class="border-t-2 border-gray-300">
-            <td class="sticky left-0 z-30 bg-gray-50 px-2 py-0.5 font-bold text-gray-700 border-r border-gray-200">月の合計（実績件／予定件）</td>
-            ${MONTHS.map((_, i) => `<td class="px-1 py-0.5 text-center leading-tight whitespace-nowrap border-l border-gray-100"><div class="tabular-nums font-semibold">${monthSum[i] ? yen(monthSum[i]) : '—'}</div><div class="text-[10px] text-gray-400">${monthDone[i]}／${monthPlan[i]}</div></td>`).join('')}
-            <td class="px-2 py-1.5 text-center border-l border-gray-200">${nDone}/${nPlan}</td>
-            <td class="px-2 py-1.5 text-right tabular-nums font-bold">${yen(monthSum.reduce((s, v) => s + v, 0))}</td>
-          </tr>
+          ${[{ g: gCo, label: '当社が払う分', sub: '当社元請・委託費内・外注', cls: 'text-gray-800', top: 'border-t-2 border-gray-300' }, { g: gKu, label: '組合が直接払う分（参考）', sub: '組合直接', cls: 'text-gray-500', top: 'border-t border-gray-200' }].map((f) => {
+            const off = view === 'margin' && f.g === gKu
+            const d = f.g.actAny ? f.g.act - f.g.actPlan : null
+            return `
+          <tr class="${f.top}">
+            <td class="sticky left-0 z-30 bg-gray-50 px-2 py-0.5 border-r border-gray-200 whitespace-nowrap"><b class="${f.cls}">${f.label}</b> <span class="text-[10px] text-gray-400">${f.sub}</span><div class="text-[10px] text-gray-400">上：実績／下：予定</div></td>
+            ${MONTHS.map((_, i) => `<td class="px-1 py-0.5 text-right leading-tight whitespace-nowrap tabular-nums border-l border-gray-100" title="${f.g.doneN[i]}件の実績／${f.g.planN[i]}件の予定">${off ? '<span class="text-gray-300">—</span>' : `<div class="font-semibold ${f.cls}">${f.g.actHas[i] ? yen(f.g.actM[i]) : '<span class="text-gray-300">—</span>'}</div><div class="text-[10px] text-gray-400">${f.g.planHas[i] ? yen(f.g.planM[i]) : '—'}</div>`}</td>`).join('')}
+            <td class="px-2 py-0.5 text-center whitespace-nowrap border-l border-gray-200">${f.g.doneN.reduce((s2, v2) => s2 + v2, 0)}/${f.g.planN.reduce((s2, v2) => s2 + v2, 0)}</td>
+            <td class="px-2 py-0.5 text-right tabular-nums whitespace-nowrap text-gray-600">${off || !f.g.planAny ? '—' : yen(f.g.plan)}</td>
+            <td class="px-2 py-0.5 text-right tabular-nums whitespace-nowrap font-bold ${f.cls}">${off || !f.g.actAny ? '—' : yen(f.g.act)}</td>
+            <td class="px-2 py-0.5 text-right tabular-nums whitespace-nowrap ${d != null && d < 0 ? 'text-sky-700' : d != null && d > 0 ? 'text-red-600' : 'text-gray-400'}">${off || d == null ? '—' : (d > 0 ? '+' : '') + yen(d)}</td>
+          </tr>`
+          }).join('')}
         </tfoot>
       </table>
     </section>
@@ -307,18 +419,23 @@ annual.get('/', async (c) => {
 export async function annualCsv(c: any): Promise<Response> {
   const nowY = parseInt((jst(new Date().toISOString(), 10) || '2026').slice(0, 4))
   const year = parseInt(c.req.query('year') || '') || nowY
+  const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
   const { rows } = await build(c.env.DB, year)
-  const LABEL: Record<string, string> = { plan: '○', now: '○今月', wait: '待ち', late: '未', before: '(記録前)', empty: '' }
+  const ST: Record<string, string> = { plan: '予定', now: '今月', wait: '待ち', late: '未', before: '記録前', empty: '', done: '実績', extra: '予定外' }
   const cell = (v: any) => `"${String(v ?? '').split('"').join('""')}"`
-  const head = ['物件番号', '物件', '作業', '内訳', '業者', '区分', '決算月', '実施月(台帳)', '業者(税抜)', '組合請求(税抜)', ...MONTHS.map((m) => `${m}月`), '実績/予定', '実績計(税込)']
-  const lines = rows.map((r) => [
-    no3(r.c.m_no ?? r.c.mansion_number), short(r.c.m_name || r.c.mansion_name_raw), r.c.work_name, r.c.work_detail || '', r.c.vendor_name || '',
-    ((CONTRACT_TYPES as any)[r.c.contract_type] || CONTRACT_TYPES.unknown).label, r.c.fiscal_month ?? '', r.c.months || '', r.c.cost_ex ?? '', r.c.billing_ex ?? '',
-    ...r.cells.map((x) => x.kind === 'done' || x.kind === 'extra' ? `${x.amount ?? ''}${x.kind === 'extra' ? '(予定外)' : ''}${x.diff ? '(金額差)' : ''}` : LABEL[x.kind]),
-    `${r.doneCnt}/${r.planCnt}`, r.actTotal || '',
-  ].map(cell).join(','))
-  const csv = '\uFEFF' + [head.map(cell).join(','), ...lines].join('\r\n')
-  return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`年間推移表_${year}.csv`)}` } })
+  const head = ['物件番号', '物件', '作業', '内訳', '業者', '区分', '決算月', '実施月(台帳)', '業者(税抜・1回)', '組合請求(税抜・1回)',
+    ...MONTHS.flatMap((m) => [`${m}月 状態`, `${m}月 予定(税込)`, `${m}月 実績(税込)`]), '回数(実績/予定)', '年間予定(税込)', '実績(税込)', '差']
+  const lines = rows.map((r) => {
+    const t = rowTotals(r, view)
+    return [
+      no3(r.c.m_no ?? r.c.mansion_number), short(r.c.m_name || r.c.mansion_name_raw), r.c.work_name, r.c.work_detail || '', r.c.vendor_name || '',
+      ((CONTRACT_TYPES as any)[r.c.contract_type] || CONTRACT_TYPES.unknown).label, r.c.fiscal_month ?? '', r.c.months || '', r.c.cost_ex ?? '', r.c.billing_ex ?? '',
+      ...r.cells.flatMap((x) => [ST[x.kind] + (isDiff(x, view) ? '(金額差)' : ''), x.plan && x.plan[view] != null ? x.plan[view] : '', x.act ? (x.act[view] != null ? x.act[view] : '不明') : '']),
+      `${r.doneCnt}/${r.planCnt}`, t.plan ?? '', t.act ?? '', t.diff ?? '',
+    ].map(cell).join(',')
+  })
+  const csv = '\uFEFF' + [cell(`年間推移表 ${year}年・${VIEWS[view].label}（税込）`), head.map(cell).join(','), ...lines].join('\r\n')
+  return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`年間推移表_${year}_${VIEWS[view].label}.csv`)}` } })
 }
 
 export default annual
