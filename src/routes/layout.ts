@@ -165,11 +165,14 @@ export const SIDEBAR_CSS = `<style>
  *  ※ インラインのスクリプトなのでバックスラッシュ・正規表現は使わない
  */
 export const COLRESIZE_SCRIPT = `<style>
-  .cr-handle { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; z-index: 5; user-select: none; }
-  .cr-handle:hover { background: rgba(57, 105, 153, .35); }
+  .cr-handle { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; z-index: 5; user-select: none; }
+  .cr-handle::after { content: ''; position: absolute; top: 22%; bottom: 22%; right: 2px; width: 1px; background: currentColor; opacity: .3; border-radius: 1px; transition: all .12s; }
+  thead tr:hover .cr-handle::after { opacity: .65; top: 12%; bottom: 12%; }
+  .cr-handle:hover::after, .cr-handle-on::after { opacity: 1 !important; top: 0 !important; bottom: 0 !important; width: 3px; right: 1px; background: #396999; }
+  .cr-hint { font-size: 11px; color: #6b7280; }
   table.cr-fixed th, table.cr-fixed td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.cr-dragging, body.cr-dragging * { cursor: col-resize !important; user-select: none !important; }
-  body.cr-dragging .cr-handle-on { background: rgba(57, 105, 153, .6); }
+
 </style>
 <script>
   window.ColResize = (function () {
@@ -180,7 +183,12 @@ export const COLRESIZE_SCRIPT = `<style>
     function load(t, n) {
       try { var a = JSON.parse(localStorage.getItem(key(t)) || 'null'); return (a && a.length === n) ? a : null } catch (e) { return null }
     }
-    function save(t) { try { localStorage.setItem(key(t), JSON.stringify(heads(t).map(widthOf))) } catch (e) {} showReset(t) }
+    function hintSeen() { try { return localStorage.getItem('colwHintSeen') === '1' } catch (e) { return true } }
+    function save(t) {
+      try { localStorage.setItem(key(t), JSON.stringify(heads(t).map(widthOf))); localStorage.setItem('colwHintSeen', '1') } catch (e) {}
+      document.querySelectorAll('.cr-hint').forEach(function (h) { h.remove() })
+      showReset(t)
+    }
     function total(t) { var s = 0; heads(t).forEach(function (th) { s += parseFloat(th.style.width) || widthOf(th) }); return s }
     function apply(t, ws) {
       heads(t).forEach(function (th, i) { th.style.width = Math.max(MIN, ws[i]) + 'px' })
@@ -202,11 +210,26 @@ export const COLRESIZE_SCRIPT = `<style>
       setW(t, i, Math.min(MAXFIT, max))
       save(t)
     }
-    function showReset(t) {
+    function bar(t) {
+      if (t._crBar) return t._crBar
       var wrap = t.parentElement
-      if (!wrap || !wrap.parentNode || t._crReset) return
-      var bar = document.createElement('div')
-      bar.className = 'cr-reset-bar flex justify-end mb-1'
+      if (!wrap || !wrap.parentNode) return null
+      var b = document.createElement('div')
+      b.className = 'cr-bar flex items-center justify-end gap-2 mb-1'
+      wrap.parentNode.insertBefore(b, wrap)
+      t._crBar = b
+      return b
+    }
+    function showHint(t) {
+      if (hintSeen()) return
+      var b = bar(t); if (!b || b.querySelector('.cr-hint')) return
+      var s = document.createElement('span')
+      s.className = 'cr-hint'
+      s.textContent = '↔ 見出しの縦線を左右に引っぱると、列の幅を変えられます（ダブルクリックで中身に合わせる）'
+      b.insertBefore(s, b.firstChild)
+    }
+    function showReset(t) {
+      var b0 = bar(t); if (!b0 || b0.querySelector('.cr-reset')) return
       var b = document.createElement('button')
       b.type = 'button'
       b.className = 'cr-reset text-[11px] px-2 py-0.5 rounded border border-gray-300 bg-white text-gray-500 hover:bg-gray-50'
@@ -217,9 +240,7 @@ export const COLRESIZE_SCRIPT = `<style>
         try { localStorage.removeItem(key(t)) } catch (x) {}
         location.reload()
       })
-      bar.appendChild(b)
-      wrap.parentNode.insertBefore(bar, wrap)
-      t._crReset = bar
+      b0.appendChild(b)
     }
     function init(t) {
       if (t.getAttribute('data-cr-ready')) return
@@ -228,6 +249,7 @@ export const COLRESIZE_SCRIPT = `<style>
       t.setAttribute('data-cr-ready', '1')
       var saved = load(t, hs.length)
       if (saved) { apply(t, saved); showReset(t) }
+      showHint(t)
       hs.forEach(function (th, i) {
         th.style.position = 'relative'
         var h = document.createElement('span')
