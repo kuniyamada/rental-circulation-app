@@ -58,6 +58,12 @@ function typeBadge(t: string): string {
   const ct = (CONTRACT_TYPES as any)[t] || CONTRACT_TYPES.unknown
   return `<span class="inline-block text-[10px] px-1 py-px rounded border ${ct.cls}">${esc(ct.label)}</span>`
 }
+// 業者名を短く（㈱・株式会社などを取る）
+const vendorShort = (v: any) => {
+  let s = String(v || '').trim()
+  for (const w of ['株式会社', '有限会社', '(株)', '（株）', '㈱', '(有)', '（有）', '㈲']) s = s.split(w).join('')
+  return s.trim()
+}
 const tax = (v: number | null | undefined) => v != null && v > 0 ? Math.round(Number(v) * 1.1) : null
 
 // 台帳の1回分の予定額（税込）
@@ -177,7 +183,16 @@ async function build(db: D1Database, year: number) {
     const extra = cells.some((x) => x.kind === 'extra')
     const pmiss = cells.some((x) => x.kind === 'pmiss')
     const hasPast = cells.some((x) => x.acts.some((a) => a.past))
-    return { c, pm, cells, planCnt, doneCnt, late, extra, pmiss, hasPast }
+    // この年に勘定奉行で支払っていた業者（今の台帳の業者と違うときに表に出す）
+    const pv = new Map<string, string>()
+    for (const x of cells) for (const a of x.acts) if (a.past && a.vendor_name) {
+      const n = vendorShort(a.vendor_name)
+      const last = pv.get(n)
+      if (!last || a.work_month > last) pv.set(n, a.work_month)
+    }
+    const cur = vendorShort(c.vendor_name)
+    const pastVendors = [...pv.entries()].filter(([n]) => n && n !== cur).map(([name, last]) => ({ name, last }))
+    return { c, pm, cells, planCnt, doneCnt, late, extra, pmiss, hasPast, pastVendors }
   })
   return { rows, missing, dataStart, nowYm, pastRange }
 }
@@ -259,7 +274,7 @@ annual.get('/', async (c) => {
     if (flag === 'late' && !r.late) return false
     if (flag === 'done' && !r.doneCnt) return false
     if (q) {
-      const hay = [r.c.m_name, r.c.mansion_name_raw, r.c.work_name, r.c.work_detail, r.c.vendor_name, no3(r.c.m_no ?? r.c.mansion_number)].join(' ')
+      const hay = [r.c.m_name, r.c.mansion_name_raw, r.c.work_name, r.c.work_detail, r.c.vendor_name, ...r.pastVendors.map((v) => v.name), no3(r.c.m_no ?? r.c.mansion_number)].join(' ')
       if (!hay.includes(q)) return false
     }
     return true
@@ -309,8 +324,8 @@ annual.get('/', async (c) => {
     }
     return head + `
       <tr class="border-t border-gray-100 hover:bg-gray-50/50">
-        <td class="sticky left-0 z-10 bg-white px-2 py-0.5 text-xs w-[330px] min-w-[330px] max-w-[330px] border-r border-gray-200" title="${esc(r.c.work_name)}・${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}">
-          <div class="flex items-center gap-1 whitespace-nowrap overflow-hidden"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline shrink-0">${esc(r.c.work_name)}</a><span class="shrink-0">${typeBadge(r.c.contract_type)}</span>${r.late ? '<span class="shrink-0 text-[10px] text-red-600 font-bold">未あり</span>' : ''}<span class="text-gray-500 truncate">${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? `<span class="text-gray-400">・${esc(r.c.work_detail)}</span>` : ''}</span></div>
+        <td class="sticky left-0 z-10 bg-white px-2 py-0.5 text-xs w-[330px] min-w-[330px] max-w-[330px] border-r border-gray-200" title="${esc(r.c.work_name)}・${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}${r.pastVendors.length ? '\n勘定奉行での支払い先（' + year + '年）：' + esc(r.pastVendors.map((v) => v.name + '（〜' + v.last.replace('-', '年') + '月分）').join('、')) + '\n今の台帳の業者：' + esc(r.c.vendor_name || '業者未定') : ''}">
+          <div class="flex items-center gap-1 whitespace-nowrap overflow-hidden"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline shrink-0">${esc(r.c.work_name)}</a><span class="shrink-0">${typeBadge(r.c.contract_type)}</span>${r.late ? '<span class="shrink-0 text-[10px] text-red-600 font-bold">未あり</span>' : ''}<span class="text-gray-500 truncate">${r.pastVendors.length ? `<span class="text-violet-700 font-semibold">${esc(r.pastVendors.map((v) => v.name).join('・'))}</span><span class="text-gray-400 mx-0.5">→</span>` : ''}${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? `<span class="text-gray-400">・${esc(r.c.work_detail)}</span>` : ''}</span></div>
         </td>
         ${r.cells.map((x) => cellHtml(x, r.c, view)).join('')}
         ${(() => {
@@ -371,6 +386,7 @@ annual.get('/', async (c) => {
             <span><span class="text-gray-300">薄い字</span>＝回覧の記録前</span>
             <span><span class="px-1 bg-violet-50 text-violet-800 font-bold">12,000</span>＋<b class="text-violet-500">奉</b>＝過去の実績（勘定奉行の支払い・税込）</span>
             <span><b class="text-violet-600">無</b>＝勘定奉行のデータの期間内なのに支払いなし</span>
+            <span><span class="text-violet-700 font-semibold">吉永ビルサービス</span><span class="text-gray-400">→</span>八幸産業＝その年に勘定奉行で払っていた業者 → 今の台帳の業者</span>
             <span><b class="text-gray-500">仮</b>＝組合請求を見積額で仮に計算</span>
             <span><span class="text-gray-400">済</span>＝実績はあるが、この見方の金額は分からない</span>
             <span><span class="text-[10px]">○</span>＝予定はあるが台帳に金額なし</span>
@@ -465,12 +481,12 @@ export async function annualCsv(c: any): Promise<Response> {
   const { rows } = await build(c.env.DB, year)
   const ST: Record<string, string> = { pmiss: '支払いなし(過去)', plan: '予定', now: '今月', wait: '待ち', late: '未', before: '記録前', empty: '', done: '実績', extra: '予定外' }
   const cell = (v: any) => `"${String(v ?? '').split('"').join('""')}"`
-  const head = ['物件番号', '物件', '作業', '内訳', '業者', '区分', '決算月', '実施月(台帳)', '業者(税抜・1回)', '組合請求(税抜・1回)',
+  const head = ['物件番号', '物件', '作業', '内訳', '業者', '過去の業者(勘定奉行)', '区分', '決算月', '実施月(台帳)', '業者(税抜・1回)', '組合請求(税抜・1回)',
     ...MONTHS.flatMap((m) => [`${m}月 状態`, `${m}月 予定(税込)`, `${m}月 実績(税込)`]), '回数(実績/予定)', '年間予定(税込)', '実績(税込)', '差']
   const lines = rows.map((r) => {
     const t = rowTotals(r, view)
     return [
-      no3(r.c.m_no ?? r.c.mansion_number), short(r.c.m_name || r.c.mansion_name_raw), r.c.work_name, r.c.work_detail || '', r.c.vendor_name || '',
+      no3(r.c.m_no ?? r.c.mansion_number), short(r.c.m_name || r.c.mansion_name_raw), r.c.work_name, r.c.work_detail || '', r.c.vendor_name || '', r.pastVendors.map((v) => `${v.name}(〜${v.last})`).join('・'),
       ((CONTRACT_TYPES as any)[r.c.contract_type] || CONTRACT_TYPES.unknown).label, r.c.fiscal_month ?? '', r.c.months || '', r.c.cost_ex ?? '', r.c.billing_ex ?? '',
       ...r.cells.flatMap((x) => [ST[x.kind] + (x.acts.length && x.acts.every((a) => a.past) ? '(勘定奉行)' : '') + (isDiff(x, view) ? '(金額差)' : ''), x.plan && x.plan[view] != null ? x.plan[view] : '', x.act ? (x.act[view] != null ? x.act[view] : '不明') : '']),
       `${r.doneCnt}/${r.planCnt}`, t.plan ?? '', t.act ?? '', t.diff ?? '',
