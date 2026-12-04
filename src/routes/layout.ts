@@ -172,6 +172,8 @@ export const PDF_VIEW_SCRIPT = `<script>
     function load(frame, base) {
       if (!frame || !base) return
       frame.setAttribute('data-base', base)
+      var fr = frame.closest('[data-pdfwide]')
+      if (fr && fr.getAttribute('data-folded')) { setFold(fr, true) }
       if (!ready()) return
       frame.src = 'about:blank'
       setTimeout(function () { frame.src = urlFor(base, frame) }, 30)
@@ -227,7 +229,23 @@ export const PDF_VIEW_SCRIPT = `<script>
         }).observe(main)
       }
     })
-    return { load: load, setLevel: setLevel, widen: widen, level: level }
+    // 添付の中身の「たたむ／中身を表示」
+    function setFold(root, open) {
+      if (!root) return
+      var body = root.querySelector('.pdf-fold-body'); if (!body) return
+      body.classList.toggle('hidden', !open)
+      root.querySelectorAll('.pdf-fold-hide').forEach(function (el) { el.classList.toggle('hidden', !open) })
+      root.querySelectorAll('.pdf-fold-btn').forEach(function (b) { b.textContent = open ? '▲ たたむ' : '▼ 中身を表示' })
+      root.setAttribute('data-folded', open ? '' : '1')
+      if (open) {
+        widen()
+        body.querySelectorAll('iframe[data-base]').forEach(function (f) {
+          if (!f.classList.contains('hidden')) { var s = f.getAttribute('src') || ''; if (!s || s === 'about:blank') f.src = urlFor(f.getAttribute('data-base'), f) }
+        })
+      }
+    }
+    function toggle(btn) { var root = btn.closest('[data-pdfwide]'); setFold(root, !!(root && root.getAttribute('data-folded'))) }
+    return { load: load, setLevel: setLevel, widen: widen, level: level, toggle: toggle, setFold: setFold }
   })()
 </script>`
 
@@ -236,6 +254,11 @@ export function pdfZoomBar(): string {
   const b = (z: string, t: string, tip: string) =>
     `<button type="button" class="pdf-zoom-btn text-xs px-2 py-1 rounded border border-[#AECBE5] bg-white text-[#396999] hover:opacity-90" data-z="${z}" title="${tip}" onclick="PdfView.setLevel('${z}')">${t}</button>`
   return `<span class="inline-flex items-center gap-1 whitespace-nowrap"><span class="text-xs text-gray-500">表示の大きさ</span>${b('std', '標準', '枠の幅に合わせて表示します')}${b('lg', '大', '標準の1.25倍で表示します')}${b('xl', '特大', '標準の1.5倍で表示します')}</span>`
+}
+
+/** 添付の中身を「たたむ／中身を表示」するボタン（枠に data-pdfwide、中身に pdf-fold-body を付ける） */
+export function pdfFoldBtn(): string {
+  return `<button type="button" class="pdf-fold-btn text-xs px-2.5 py-1 rounded-md border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 whitespace-nowrap" title="添付の中身をたたむ／表示する" onclick="PdfView.toggle(this)">▲ たたむ</button>`
 }
 
 /** PC用：左メニューを隠す／表示するボタン（上部バーの左に置く） */

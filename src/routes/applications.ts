@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getSessionUser, getSessionIdFromCookie, generateApplicationNumber } from '../lib/auth'
-import { layout, statusBadge, paymentLabel, pdfZoomBar } from './layout'
+import { layout, statusBadge, paymentLabel, pdfZoomBar, pdfFoldBtn } from './layout'
 import { buildMailSubject, buildMailBody, sendMail, sendMailDetailed } from '../lib/mail'
 import { logNotify } from '../lib/notify-log'
 import { jst, jstToday } from '../lib/notify-log'
@@ -91,11 +91,12 @@ function inlineAttachmentViewer(atts: any[], vid: string): string {
       <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-4" id="${vid}" data-pdfwide>
         <div class="flex flex-wrap items-center gap-2 mb-3">
           <h3 class="font-semibold text-gray-800 mr-1">📄 添付の中身</h3>
+          ${pdfFoldBtn()}
           ${items.length > 1 ? items.map((it, i) => `<button type="button" class="att-view-tab text-xs px-3 py-1.5 rounded-md border ${i === 0 ? 'bg-[#396999] text-white border-[#396999]' : 'bg-white text-[#396999] border-[#AECBE5] hover:bg-[#EEF4FA]'}" data-url="${escAttr(it.url)}" data-img="${it.img ? '1' : ''}" data-name="${escAttr(it.name)}" title="${escAttr(it.name)}">${escAttr(it.label)}</button>`).join('') : `<span class="text-xs text-gray-500 truncate">${escAttr(first.label)}：${escAttr(first.name)}</span>`}
-          <span class="ml-auto flex items-center gap-3">${pdfZoomBar()}
+          <span class="pdf-fold-hide ml-auto flex items-center gap-3">${pdfZoomBar()}
           <a href="${escAttr(first.url)}" target="_blank" class="att-view-open text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a></span>
         </div>
-        <div class="att-view-box border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 85vh; min-height: 480px;">
+        <div class="att-view-box pdf-fold-body border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 85vh; min-height: 480px;">
           <iframe class="att-view-frame w-full h-full ${first.img ? 'hidden' : ''}" ${first.img ? '' : `data-base="${escAttr(first.url)}"`} title="添付の中身"></iframe>
           <div class="att-view-imgwrap w-full h-full overflow-auto ${first.img ? '' : 'hidden'}"><img class="att-view-img max-w-full mx-auto" data-zoomimg src="${first.img ? escAttr(first.url) : ''}" alt="添付画像"></div>
         </div>
@@ -129,11 +130,12 @@ function newAppFileViewer(pre: PreFile[]): string {
           <div id="newAppFileViewer" class="${list.length ? '' : 'hidden'} border border-gray-200 rounded-lg p-3 bg-white" data-pdfwide>
             <div class="flex flex-wrap items-center gap-2 mb-2">
               <span class="text-sm font-semibold text-gray-700">📄 添付の中身</span>
+              ${pdfFoldBtn()}
               <span id="nafvTabs" class="flex flex-wrap gap-1.5"></span>
-              <span class="ml-auto flex items-center gap-3">${pdfZoomBar()}
+              <span class="pdf-fold-hide ml-auto flex items-center gap-3">${pdfZoomBar()}
               <a id="nafvOpen" href="#" target="_blank" class="text-xs text-[#396999] hover:underline whitespace-nowrap">別のタブで開く ↗</a></span>
             </div>
-            <div class="border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 80vh; min-height: 420px;">
+            <div class="pdf-fold-body border border-gray-200 rounded-lg overflow-hidden bg-gray-50" style="height: 80vh; min-height: 420px;">
               <iframe id="nafvFrame" class="w-full h-full" title="添付の中身"></iframe>
               <div id="nafvImgWrap" class="hidden w-full h-full overflow-auto"><img id="nafvImg" class="max-w-full mx-auto" data-zoomimg alt="添付画像"></div>
             </div>

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getSessionUser, getSessionIdFromCookie } from '../lib/auth'
-import { layout, pdfZoomBar } from './layout'
+import { layout, pdfZoomBar, pdfFoldBtn } from './layout'
 import { sendMail, sendMailDetailed, buildInboxNotificationBody, buildInboxBulkNotificationBody } from '../lib/mail'
 import { logNotify, NOTIFY_TYPE_LABEL, CHANNEL_LABEL, fmtJst } from '../lib/notify-log'
 import { sendLineWorksMessage, rowToConfig, type LineWorksConfigRow } from '../lib/lineworks'
@@ -717,11 +717,12 @@ inbox.get('/:id{[0-9]+}', async (c) => {
         <section id="inbox-files" class="bg-white rounded-xl shadow-sm border border-gray-100 p-4" data-pdfwide>
           <div class="flex items-center gap-2 flex-wrap mb-2">
             <h3 class="font-semibold text-gray-800">添付PDF</h3>
+            ${files.length ? pdfFoldBtn() : ''}
             ${files.map(f => `<button type="button" data-n="${f.n}" onclick="showInboxPdf(${f.n})" class="inbox-pdf-tab text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-700 hover:bg-gray-50">${fileLabel(f.n)}：${esc(f.name.length > 22 ? f.name.slice(0, 21) + '…' : f.name)}</button>`).join('')}
-            ${files.length ? `<span class="ml-auto flex items-center gap-3">${pdfZoomBar()}<a id="inboxPdfNewTab" href="/inbox/${id}/download?n=${files[0].n}" target="_blank" class="text-xs text-[#396999] hover:underline">🗗 別のタブで開く</a></span>` : ''}
+            ${files.length ? `<span class="pdf-fold-hide ml-auto flex items-center gap-3">${pdfZoomBar()}<a id="inboxPdfNewTab" href="/inbox/${id}/download?n=${files[0].n}" target="_blank" class="text-xs text-[#396999] hover:underline">🗗 別のタブで開く</a></span>` : ''}
           </div>
           ${files.length
-            ? `<iframe id="inboxPdfFrame" data-base="/inbox/${id}/download?n=${files[0].n}" class="w-full rounded-lg border border-gray-200" style="height:85vh"></iframe>`
+            ? `<div class="pdf-fold-body"><iframe id="inboxPdfFrame" data-base="/inbox/${id}/download?n=${files[0].n}" class="w-full rounded-lg border border-gray-200" style="height:85vh"></iframe></div>`
             : '<p class="text-sm text-gray-400">添付PDFはありません</p>'}
         </section>
     </div>
