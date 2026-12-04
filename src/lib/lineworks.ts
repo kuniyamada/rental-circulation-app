@@ -283,6 +283,7 @@ export function buildLineWorksMessage(
     reapplied:      '🔄 差し戻し再申請',
     recalled:       '↩ 申請者が取り消しました',
     motouke_next:   '📬 管理組合宛の請求書ができました',
+    att_replaced:   '📎 添付が差し替えられました',
   }
 
   const label = typeLabels[type] || '📄 通知'
@@ -323,6 +324,8 @@ export function buildLineWorksMessage(
     lines.push('', '内容をご確認の上、承認をお願いします。')
   } else if (type === 'completed') {
     lines.push('', '請求書回覧が完了しました。')
+  } else if (type === 'att_replaced') {
+    if (data.comment) lines.push('', data.comment)
   } else if (type === 'motouke_next') {
     lines.push('', '業務管理課が管理組合宛の請求書を作成・添付しました。', '内容を確認して、問題なければ「承認・回覧開始」ボタンを押してください。')
   }

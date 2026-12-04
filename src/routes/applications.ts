@@ -27,6 +27,53 @@ function previewBtn(url: string, name: string, label = '👁 確認', cls = 'inl
 
 
 // 添付ファイルを画面の中にそのまま表示する（PDF・画像）。複数あればタブで切り替え
+// ============================================================
+// 添付の差し替え
+//   - 完了前（回覧中・保留中・差し戻し・否決）で、続きの申請（再申請・元請B）が無いときだけ
+//   - 申請者：自分で付けた添付だけ（受付から来た請求書・管理組合宛請求書は不可）
+//   - 業務管理課・管理者：すべての添付
+//   - すでに承認した人がいる回覧中の申請は、回覧を最初からやり直す
+//   - 元のファイルは消さずに attachment_replacements に残す
+// ============================================================
+const REPLACE_OPEN_STATUSES = ['circulating', 'on_hold', 'returned', 'rejected']
+function replaceBlockReason(user: any, app: any, att: any, hasSuccessor: boolean): string {
+  if (user.preview_role || user.preview_user) return 'プレビュー中は差し替えできません'
+  if (!REPLACE_OPEN_STATUSES.includes(app.status)) return '完了・取り下げた申請は差し替えできません'
+  if (hasSuccessor) return '続きの申請（再申請・管理組合宛）があるため、そちらで差し替えてください'
+  const isOps = user.is_admin || user.role === 'operations'
+  if (isOps) return ''
+  if (app.applicant_id !== user.uid) return '申請者・業務管理課だけが差し替えできます'
+  if (att.file_type === 'kumiai_invoice') return '管理組合宛の請求書は業務管理課が差し替えます'
+  if (String(att.file_key || '').startsWith('inbox/')) return '受付から届いた請求書のため、業務管理課に差し替えを依頼してください'
+  return ''
+}
+function replaceHistoryHtml(rows: any[], forReview = false): string {
+  return `
+      <section id="replace-history" class="${forReview ? 'bg-yellow-50 border-yellow-300' : 'bg-white border-gray-100'} border rounded-xl shadow-sm p-4">
+        <h3 class="text-sm font-semibold ${forReview ? 'text-yellow-800' : 'text-gray-700'} mb-2">📎 添付の差し替えの履歴${forReview ? '（この申請は添付が差し替えられています）' : ''}</h3>
+        <ul class="space-y-2 text-xs">
+          ${rows.map((r: any) => `
+          <li class="border-l-2 ${r.restarted ? 'border-orange-400' : 'border-gray-300'} pl-3">
+            <div><span class="text-gray-400">${jst(r.created_at)}</span>　<b>${escAttr(r.replaced_by_name || '')}</b>　${escAttr(ATT_LABELS[r.file_type] || r.file_type)}</div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1">
+              <span class="text-gray-500 line-through">${escAttr(r.old_file_name || '')}</span>
+              ${previewBtn(`/applications/replaced/${r.id}/old`, r.old_file_name || 'old', '👁 元', 'inline-flex items-center px-1.5 py-0.5 bg-white border border-gray-300 text-gray-600 text-[11px] rounded hover:bg-gray-50')}
+              <span class="text-gray-400">→</span>
+              <span class="text-gray-800">${escAttr(r.new_file_name || '')}</span>
+            </div>
+            ${r.reason ? `<div class="text-gray-600 mt-0.5">理由：${escAttr(r.reason)}</div>` : ''}
+            ${r.restarted ? `<div class="text-orange-700 mt-0.5">回覧を最初からやり直しました（取り消した承認：${escAttr(r.cleared_approvals || '')}）</div>` : ''}
+          </li>`).join('')}
+        </ul>
+      </section>`
+}
+function replaceExtOk(fileType: string, name: string): boolean {
+  const n = String(name || '').toLowerCase()
+  const ext = n.slice(n.lastIndexOf('.') + 1)
+  if (fileType === 'estimate') return ext === 'pdf'
+  return ext === 'pdf' || ext === 'jpg' || ext === 'jpeg' || ext === 'png'
+}
+
 const ATT_LABELS: Record<string, string> = { invoice1: '請求書①', invoice2: '請求書②', invoice3: '請求書③', invoice4: '請求書④', invoice5: '請求書⑤', invoice6: '請求書⑥', other1: '添付資料①', other2: '添付資料②', kumiai_invoice: '管理組合宛請求書', estimate: '見積書' }
 function inlineAttachmentViewer(atts: any[], vid: string): string {
   const order = (t: string) => t.startsWith('invoice') ? 0 : t === 'kumiai_invoice' ? 1 : t === 'estimate' ? 2 : 3
@@ -3237,6 +3284,15 @@ applications.get('/:id', async (c) => {
     recallWaitingName = cur?.reviewer_name || ''
   }
 
+  // 添付の差し替え：差し替えできる添付と、やり直しになるかどうか
+  const replHasSuccessor = !!(await db.prepare('SELECT 1 FROM applications WHERE original_application_id = ? LIMIT 1').bind(id).first())
+  const replAtts = ((attachments.results || []) as any[]).map((a: any) => ({ ...a, block: replaceBlockReason(user, app, a, replHasSuccessor) }))
+  const replCanAny = replAtts.some((a: any) => !a.block) && (isApplicant || user.is_admin || user.role === 'operations')
+  const replShow = replCanAny || (isApplicant && REPLACE_OPEN_STATUSES.includes(app.status) && !replHasSuccessor && replAtts.length > 0 && !user.preview_role && !user.preview_user)
+  const replApproved = ((steps.results || []) as any[]).filter((s: any) => s.status === 'approved')
+  const replWillRestart = (app.status === 'circulating' || app.status === 'on_hold') && replApproved.length > 0
+  const replHistory = ((await db.prepare('SELECT * FROM attachment_replacements WHERE application_id = ? ORDER BY id DESC').bind(id).all()).results || []) as any[]
+
   // クエリパラメータからのフラッシュメッセージ
   const deleteError = (c.req.query('delete_error') || '').replace(/[<>&"']/g, (ch) =>
     ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[ch] as string))
@@ -3260,6 +3316,8 @@ applications.get('/:id', async (c) => {
     ${c.req.query('marked_test') ? `<div class="mb-4 bg-yellow-50 border border-yellow-200 text-yellow-800 text-sm px-4 py-2.5 rounded-lg">🧪 テスト申請扱いにしました。必要なら右上の「🗑 テスト申請を削除」で削除できます。</div>` : ''}
     ${c.req.query('recalled') ? `<div class="mb-4 bg-gray-50 border border-gray-300 text-gray-700 text-sm px-4 py-2.5 rounded-lg">↩ 申請を取り消しました。確認待ちだった人にお知らせしました。「編集して再申請する」で直して出し直せます。</div>` : ''}
     ${c.req.query('recall_blocked') ? `<div class="mb-4 bg-yellow-50 border border-yellow-200 text-yellow-800 text-sm px-4 py-2.5 rounded-lg">⚠️ この申請は申請者が取り消したため、確認の操作はできません。</div>` : ''}
+    ${c.req.query('replaced') ? `<div id="replace-done" class="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm px-4 py-2.5 rounded-lg">📎 添付を差し替えました。${c.req.query('restarted') ? 'すでに承認した人がいたため、回覧を最初からやり直しました（最初の確認者にお知らせしました）。' : (app.status === 'circulating' || app.status === 'on_hold') ? '今の確認者にお知らせしました。' : (isApplicant ? '再申請するときは、差し替えたファイルが引き継がれます。' : '申請者にお知らせしました。再申請すると、差し替えたファイルが引き継がれます。')}</div>` : ''}
+    ${c.req.query('replace_error') ? `<div class="mb-4 bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-2.5 rounded-lg">⚠️ ${escAttr(c.req.query('replace_error'))}</div>` : ''}
     ${c.req.query('withdrawn') ? `<div class="mb-4 bg-gray-50 border border-gray-200 text-gray-700 text-sm px-4 py-2.5 rounded-lg">🚫 この申請を取り下げました。申請一覧の初期表示には出なくなります。</div>` : ''}
     ${app.status === 'withdrawn' ? `<div class="mb-4 bg-gray-100 border border-gray-300 text-gray-700 text-sm px-4 py-3 rounded-lg">🚫 この申請は申請者が取り下げました${app.withdrawn_at ? `（${jst(app.withdrawn_at)}）` : ''}。</div>` : ''}
     <div class="space-y-6 max-w-3xl">
@@ -3340,6 +3398,60 @@ applications.get('/:id', async (c) => {
             const r = (f.recall_reason.value || '').trim();
             if (!r) { alert('取消の理由を入力してください'); return false; }
             return confirm('この申請を取り消しますか？\\n\\n理由：' + r + '\\n\\n・回覧が止まり、申請があなたの手元に戻ります\\n・確認待ちの人にお知らせします');
+          }
+        </script>
+      </details>
+      ` : ''}
+
+      <!-- 添付の差し替え（完了前・申請者は自分で付けた添付だけ／業務管理課・管理者はすべて） -->
+      ${replShow ? `
+      <details id="replace-attachment" class="bg-white border border-[#AECBE5] rounded-xl shadow-sm" ${c.req.query('replace_error') ? 'open' : ''}>
+        <summary class="px-5 py-3 cursor-pointer select-none flex items-center gap-2 text-sm font-semibold text-[#2E5580] hover:bg-[#EEF4FA] rounded-xl">
+          <span>📎 添付を差し替える</span><span class="text-xs font-normal text-gray-500">間違ったファイルを付けたとき</span>
+        </summary>
+        <form method="POST" action="/applications/${id}/replace-attachment" enctype="multipart/form-data" class="px-5 pb-5 pt-1 space-y-3" onsubmit="return confirmReplace(this)">
+          <div>
+            <p class="text-xs text-gray-500 mb-1">差し替えるファイル</p>
+            <div class="space-y-1">
+              ${replAtts.map((a: any) => `
+              <label class="flex items-center gap-2 px-3 py-2 rounded-lg border ${a.block ? 'border-gray-100 bg-gray-50 text-gray-400' : 'border-gray-200 hover:bg-[#EEF4FA] cursor-pointer'}">
+                <input type="radio" name="attachment_id" value="${a.id}" ${a.block ? 'disabled' : ''} class="repl-radio" data-type="${escAttr(a.file_type)}">
+                <span class="text-xs font-semibold w-28 flex-shrink-0">${escAttr(ATT_LABELS[a.file_type] || a.file_type)}</span>
+                <span class="text-xs truncate flex-1">${escAttr(a.file_name)}</span>
+                ${previewBtn(`/files/${a.id}`, a.file_name, '👁', 'inline-flex items-center px-2 py-0.5 bg-white border border-gray-300 text-gray-600 text-xs rounded hover:bg-gray-50')}
+              </label>
+              ${a.block ? `<p class="text-[11px] text-gray-400 ml-8 -mt-0.5">${escAttr(a.block)}</p>` : ''}`).join('')}
+            </div>
+          </div>
+          ${replCanAny ? '' : `<p class="text-sm text-orange-800 bg-orange-50 border border-orange-200 rounded-lg px-3 py-2">この申請の添付は、受付（業務管理課）から届いた請求書です。<b>業務管理課（本橋さん）に差し替えを依頼してください。</b>差し替えられたら、お知らせが届きます。</p>`}
+          <div class="${replCanAny ? 'space-y-3' : 'hidden'}">
+          <label class="block">
+            <span class="text-xs text-gray-500">新しいファイル（PDF・JPG・PNG／見積書はPDFのみ・10MBまで）</span>
+            <input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png" class="mt-1 block w-full text-sm text-gray-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-sm file:bg-[#EEF4FA] file:text-[#396999] hover:file:bg-[#D5E5F2]">
+          </label>
+          <label class="block">
+            <span class="text-xs text-gray-500">差し替える理由 <span class="text-red-500">*</span></span>
+            <textarea name="reason" maxlength="300" rows="2" placeholder="例：別の物件の請求書を付けていました" class="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"></textarea>
+          </label>
+          <ul class="text-xs text-gray-600 list-disc list-inside space-y-0.5 bg-gray-50 rounded-lg p-3">
+            <li>元のファイルは消えずに「差し替えの履歴」に残ります</li>
+            ${replWillRestart
+              ? `<li class="text-orange-700 font-semibold">すでに承認した人（${replApproved.map((s: any) => escAttr(s.reviewer_name)).join('・')}さん）がいるため、回覧は<b>最初からやり直し</b>になります</li>`
+              : (app.status === 'circulating' || app.status === 'on_hold') ? '<li>今の確認者にお知らせします</li>' : '<li>差し替えたファイルは、再申請のときに引き継がれます</li>'}
+            <li>請求書①を差し替えた場合は、請求金額・請求業者を読み直します</li>
+          </ul>
+          <button type="submit" class="inline-flex items-center gap-1 bg-[#396999] hover:bg-[#2E5580] text-white font-semibold px-5 py-2.5 rounded-lg transition text-sm">📎 差し替える</button>
+          </div>
+        </form>
+        <script>
+          function confirmReplace(f) {
+            var picked = f.querySelector('.repl-radio:checked');
+            if (!picked) { alert('差し替えるファイルを選んでください'); return false; }
+            if (!f.file.files || !f.file.files.length) { alert('新しいファイルを選んでください'); return false; }
+            if (!String(f.reason.value || '').trim()) { alert('差し替える理由を入力してください'); return false; }
+            var nm = String(f.file.files[0].name || '').toLowerCase();
+            if (picked.getAttribute('data-type') === 'estimate' && nm.slice(-4) !== '.pdf') { alert('見積書はPDFだけ添付できます'); return false; }
+            return confirm(${replWillRestart ? "'添付を差し替えますか？（回覧は最初からやり直しになります）'" : "'添付を差し替えますか？'"});
           }
         </script>
       </details>
@@ -3616,6 +3728,7 @@ applications.get('/:id', async (c) => {
       ` : ''
       })()}
       ${inlineAttachmentViewer((attachments.results as any[]).filter((a: any) => !(a.file_type === 'kumiai_invoice' && app.payment_target === 'td' && app.td_type === 'motouke' && !motoukeSourceA)), 'detailAttViewer')}
+      ${replHistory.length ? replaceHistoryHtml(replHistory) : ''}
 
       <!-- 差し戻し情報（差し戻し中または差し戻し再申請の場合） -->
       ${(app.status === 'returned' || app.returned_reason) ? `
@@ -3821,6 +3934,7 @@ applications.get('/:id/review/:stepId', async (c) => {
   }
 
   const attachments = await db.prepare('SELECT * FROM attachments WHERE application_id = ?').bind(id).all()
+  const reviewReplHistory = ((await db.prepare('SELECT * FROM attachment_replacements WHERE application_id = ? ORDER BY id DESC').bind(id).all()).results || []) as any[]
 
   // 回覧ルート（申請者 → 上長 → 業務管理課 → 最終）
   const routeSteps = (await db.prepare(`
@@ -3968,6 +4082,7 @@ applications.get('/:id/review/:stepId', async (c) => {
         ` : ''}
       </div>
       ${inlineAttachmentViewer((attachments.results as any[]).filter((a: any) => a.file_type !== 'kumiai_invoice'), 'reviewAttViewer')}
+      ${reviewReplHistory.length ? replaceHistoryHtml(reviewReplHistory, true) : ''}
 
       <!-- 差し戻し理由・再申請理由（再申請の場合のみ表示） -->
       ${app.returned_reason ? `
@@ -5356,6 +5471,122 @@ applications.post('/:id/delete-test', async (c) => {
   if (r.driveTrashed) msg += `（Googleドライブのファイル ${r.driveTrashed}件 をゴミ箱へ移動）`
   if (r.driveFailed && r.driveFailed.length) msg += `　※Googleドライブのファイル ${r.driveFailed.length}件 は移動できませんでした。ドライブで直接削除してください`
   return c.redirect('/applications?deleted=' + encodeURIComponent(msg))
+})
+
+// 添付の差し替え
+applications.post('/:id/replace-attachment', async (c) => {
+  const user = await getSessionUser(c.env.DB, getSessionIdFromCookie(c.req.header('Cookie')))
+  if (!user) return c.redirect('/login')
+  const db = c.env.DB
+  const id = parseInt(c.req.param('id'))
+  const fail = (msg: string) => c.redirect(`/applications/${id}?replace_error=${encodeURIComponent(msg)}#replace-attachment`)
+  const body = await c.req.parseBody() as any
+  const reason = String(body.reason || '').trim().slice(0, 300)
+  const file = body.file as File | undefined
+  if (!reason) return fail('差し替える理由を入力してください')
+  if (!file || typeof file !== 'object' || !file.size) return fail('新しいファイルを選んでください')
+  if (file.size > 10 * 1024 * 1024) return fail('ファイルが大きすぎます（10MBまで）')
+
+  const app = await db.prepare(`SELECT a.*, u.name AS applicant_name FROM applications a JOIN users u ON u.id = a.applicant_id WHERE a.id = ?`).bind(id).first() as any
+  if (!app) return c.redirect('/applications')
+  const att = await db.prepare('SELECT * FROM attachments WHERE id = ? AND application_id = ?').bind(parseInt(String(body.attachment_id || 0)), id).first() as any
+  if (!att) return fail('差し替えるファイルを選んでください')
+  const hasSuccessor = !!(await db.prepare('SELECT 1 FROM applications WHERE original_application_id = ? LIMIT 1').bind(id).first())
+  const block = replaceBlockReason(user, app, att, hasSuccessor)
+  if (block) return fail(block)
+  if (!replaceExtOk(att.file_type, file.name)) return fail(att.file_type === 'estimate' ? '見積書はPDFだけ添付できます' : 'PDF・JPG・PNGのファイルを選んでください')
+
+  // 新しいファイルを別の名前で保存（元のファイルは残す）
+  const ext = String(file.name).slice(String(file.name).lastIndexOf('.') + 1).toLowerCase()
+  // 受付から届いた請求書は差し替え後も「受付由来」のまま（再申請で担当者が差し替えられないロックを保つ）
+  const fromInbox = String(att.file_key || '').startsWith('inbox/')
+  const newKey = fromInbox
+    ? `inbox/${Date.now()}_r_${String(file.name).replace(/[^a-zA-Z0-9._-]/g, '_')}`
+    : `attachments/${app.application_number}/${att.file_type}_r${Date.now()}.${ext}`
+  await c.env.R2.put(newKey, await file.arrayBuffer(), { httpMetadata: { contentType: file.type || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream') } })
+  const upd = await db.prepare('UPDATE attachments SET file_name = ?, file_key = ? WHERE id = ? AND file_key = ?').bind(file.name, newKey, att.id, att.file_key).run()
+  if (!upd.meta.changes) return fail('ちょうど別の人が差し替えたため、できませんでした。画面を開き直してください')
+
+  // すでに承認した人がいる回覧中の申請 → 最初からやり直す
+  const steps = ((await db.prepare('SELECT cs.*, u.name AS reviewer_name FROM circulation_steps cs JOIN users u ON u.id = cs.reviewer_id WHERE cs.application_id = ? ORDER BY cs.step_number').bind(id).all()).results || []) as any[]
+  const approved = steps.filter((s: any) => s.status === 'approved')
+  const isOpen = app.status === 'circulating' || app.status === 'on_hold'
+  const oldCurrent = steps.find((s: any) => s.step_number === app.current_step && (s.status === 'pending' || s.status === 'on_hold'))
+  let restarted = false
+  if (isOpen && approved.length) {
+    const r = await db.prepare("UPDATE applications SET status = 'circulating', current_step = 1, updated_at = datetime('now') WHERE id = ? AND status IN ('circulating', 'on_hold')").bind(id).run()
+    if (r.meta.changes) {
+      await db.prepare(`UPDATE circulation_steps SET status = 'pending', acted_at = NULL, approval_memo = NULL, memo_updated_at = NULL,
+        action_comment = NULL, hold_answer = NULL, remind_count = 0, last_reminded_at = NULL WHERE application_id = ?`).bind(id).run()
+      restarted = true
+      // Drive・個人用の自動保存：次の承認で新しいファイルを保存し直す
+      await db.prepare(`UPDATE drive_uploads SET status = 'pending', r2_key = ?, error_message = '添付が差し替えられました（次の承認で保存し直します）', updated_at = datetime('now')
+        WHERE application_id = ? AND file_type = ?`).bind(newKey, id, att.file_type).run()
+    }
+  } else {
+    await db.prepare("UPDATE applications SET updated_at = datetime('now') WHERE id = ?").bind(id).run()
+  }
+  // 見積書・請求書作成 管理簿：見積書なら付け替え
+  if (att.file_type === 'estimate') {
+    await db.prepare(`UPDATE estimate_ledger SET r2_key = ?, original_file_name = ?, drive_status = 'pending', drive_error = '見積書が差し替えられました', updated_at = datetime('now')
+      WHERE application_id = ? AND r2_key = ?`).bind(newKey, file.name, id, att.file_key).run().catch(() => null)
+  }
+  await db.prepare(`INSERT INTO attachment_replacements (application_id, attachment_id, file_type, old_file_name, old_file_key, new_file_name, new_file_key, reason, replaced_by, replaced_by_name, app_status, restarted, cleared_approvals)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, att.id, att.file_type, att.file_name, att.file_key, file.name, newKey, reason, user.uid, user.name, app.status,
+    restarted ? 1 : 0, restarted ? approved.map((s: any) => `${s.step_number}:${s.reviewer_name}`).join(', ') : null).run()
+
+  // 請求書①なら金額・業者を読み直す
+  if (att.file_type === 'invoice1') {
+    await db.prepare('UPDATE applications SET invoice_amount = NULL, amount_status = NULL, vendor_name = NULL, vendor_status = NULL WHERE id = ?').bind(id).run()
+    runInBackground(c, () => readAppAmount(c.env, id))
+  }
+
+  // お知らせ：申請者以外が差し替えたときは申請者へ
+  if (app.applicant_id !== user.uid) {
+    const appUrl = `${new URL(c.req.url).origin}/applications/${id}`
+    const label = ATT_LABELS[att.file_type] || att.file_type
+    const text = `${label}「${att.file_name}」→「${file.name}」（差し替えた人：${user.name}）　理由：${reason}` + (isOpen ? '' : '　再申請すると、差し替えたファイルが引き継がれます。')
+    const isTest = app.is_test === 1
+    runInBackground(c, () => sendNotification(db, 'att_replaced', app.applicant_id, { appNumber: app.application_number, title: app.title, applicantName: app.applicant_name, comment: text, appUrl, isTest }))
+  }
+  // お知らせ：今の確認者（やり直しなら最初の確認者）と、やり直しで順番が外れた人
+  if (isOpen) {
+    const appUrl = `${new URL(c.req.url).origin}/applications/${id}`
+    const label = ATT_LABELS[att.file_type] || att.file_type
+    const comment = `${label}「${att.file_name}」→「${file.name}」（差し替えた人：${user.name}）　理由：${reason}`
+    const first = steps.find((s: any) => s.step_number === 1)
+    const targets: { uid: number; text: string }[] = []
+    if (restarted) {
+      if (first) targets.push({ uid: first.reviewer_id, text: comment + '　※すでに承認した人がいたため、回覧を最初からやり直しています。確認をお願いします。' })
+      if (oldCurrent && (!first || oldCurrent.reviewer_id !== first.reviewer_id)) targets.push({ uid: oldCurrent.reviewer_id, text: comment + '　※回覧を最初からやり直したため、あらためて順番が来たらお知らせします。' })
+    } else if (oldCurrent) {
+      targets.push({ uid: oldCurrent.reviewer_id, text: comment + '　差し替え後のファイルで確認をお願いします。' })
+    }
+    const isTest = app.is_test === 1
+    runInBackground(c, async () => {
+      for (const t of targets) {
+        await sendNotification(db, 'att_replaced', t.uid, { appNumber: app.application_number, title: app.title, applicantName: app.applicant_name, comment: t.text, appUrl, isTest })
+      }
+    })
+  }
+  return c.redirect(`/applications/${id}?replaced=1${restarted ? '&restarted=1' : ''}`)
+})
+
+// 差し替えの履歴：元のファイルを見る
+applications.get('/replaced/:rid/:which', async (c) => {
+  const user = await getSessionUser(c.env.DB, getSessionIdFromCookie(c.req.header('Cookie')))
+  if (!user) return c.redirect('/login')
+  const r = await c.env.DB.prepare('SELECT * FROM attachment_replacements WHERE id = ?').bind(c.req.param('rid')).first() as any
+  if (!r) return c.notFound()
+  const old = c.req.param('which') !== 'new'
+  const key = old ? r.old_file_key : r.new_file_key
+  const name = (old ? r.old_file_name : r.new_file_name) || 'file'
+  const obj = key ? await c.env.R2.get(key) : null
+  if (!obj) return c.notFound()
+  return new Response(obj.body, { headers: {
+    'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream',
+    'Content-Disposition': `${c.req.query('dl') ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+  } })
 })
 
 applications.get('/files/:attachId', async (c) => {

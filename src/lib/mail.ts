@@ -133,6 +133,7 @@ export function buildMailSubject(type: string, appNumber: string, extra?: string
     reapplied:      `【差し戻し再申請】${appNumber} - 差し戻し後の再申請が届きました`,
     recalled:       `【取消】${appNumber} - 申請者が申請を取り消しました（確認は不要になりました）`,
     motouke_next:   `【承認・回覧開始のお願い】${appNumber} - 管理組合宛の請求書ができました`,
+    att_replaced:   `【添付差し替え】${appNumber} - 添付ファイルが差し替えられました`,
   }
   return subjects[type] || `【通知】${appNumber}`
 }
@@ -178,6 +179,9 @@ export function buildMailBody(type: string, data: {
       ${data.reapplyReason ? `<p style="background:#f5f3ff;border-left:4px solid #7c3aed;padding:8px 12px;margin:8px 0;font-size:13px;">
         <strong>再申請理由・修正内容：</strong><br>${data.reapplyReason}
       </p>` : ''}`,
+    att_replaced: `
+      <p>下記の申請の<strong style="color:#2563eb;">添付ファイルが差し替えられました</strong>。差し替え後のファイルでご確認ください。</p>
+      ${data.comment ? `<p style="background:#eff6ff;border-left:4px solid #2563eb;padding:8px 12px;margin:8px 0;font-size:13px;">${String(data.comment).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as any)[ch])}</p>` : ''}`,
     motouke_next: `
       <p><strong style="color:#d97706;">📬 管理組合宛の請求書ができました</strong></p>
       <p>業務管理課が<strong>管理組合宛の請求書</strong>を作成・添付しました。</p>
