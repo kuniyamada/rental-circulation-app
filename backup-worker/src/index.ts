@@ -22,6 +22,26 @@ export interface Env {
 }
 
 const REMINDER_CRON = '0 23 * * *'   // 毎日 08:00 JST
+const DIGEST_CRONS = ['0 2 * * *', '0 5 * * *', '0 8 * * *']   // 11:00 / 14:00 / 17:00 JST まとめて通知
+
+// まとめて通知：本体アプリに「確認待ちのまとめを送って」と依頼する（送らない日の判断は本体アプリ側）
+async function runDigest(env: Env): Promise<any> {
+  if (!env.APP_URL || !env.REMINDER_TOKEN) {
+    console.error('[digest] APP_URL または REMINDER_TOKEN が設定されていません')
+    return { ok: false, error: 'APP_URL / REMINDER_TOKEN not set' }
+  }
+  try {
+    const res = await fetch(`${env.APP_URL.replace(/\/$/, '')}/api/cron/digest`, {
+      headers: { 'X-Reminder-Token': env.REMINDER_TOKEN },
+    })
+    const text = await res.text()
+    console.log(`[digest] status=${res.status} ${text.slice(0, 500)}`)
+    return { status: res.status }
+  } catch (e: any) {
+    console.error(`[digest] failed: ${e?.message || e}`)
+    return { ok: false, error: e?.message || String(e) }
+  }
+}
 
 // 自動リマインド：本体アプリに「今日の分を送って」と依頼する
 // （日曜・祝日・年末年始の判断や送信は本体アプリ側で行う）
@@ -211,6 +231,10 @@ export default {
     console.log(`[backup-worker] scheduled triggered at ${new Date().toISOString()} (cron=${event.cron})`)
     if (event.cron === REMINDER_CRON) {
       ctx.waitUntil(runReminders(env))
+      return
+    }
+    if (DIGEST_CRONS.includes(event.cron)) {
+      ctx.waitUntil(runDigest(env))
       return
     }
     ctx.waitUntil(runBackup(env))

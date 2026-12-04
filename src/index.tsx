@@ -789,6 +789,18 @@ app.get('/api/cron/reminders', async (c) => {
   return c.json({ ok: true, message: (dryRun ? '【確認のみ・送信なし】' : '') + describeRun(r), result: r })
 })
 
+// まとめて通知（11:00・14:00・17:00 JST に backup-worker から呼ばれる）。dry=1 は送らずに確認だけ
+app.get('/api/cron/digest', async (c) => {
+  const expected = (c.env as any).REMINDER_TOKEN as string | undefined
+  const given = c.req.header('X-Reminder-Token') || c.req.query('token') || ''
+  if (!expected || given !== expected) return c.json({ error: 'unauthorized' }, 401)
+  const { runDigest, describeDigest } = await import('./lib/notify-digest')
+  const dryRun = c.req.query('dry') === '1'
+  const force = c.req.query('force') === '1'
+  const r = await runDigest(c.env.DB, new URL(c.req.url).origin, { dryRun, force })
+  return c.json({ ok: true, message: (dryRun ? '【確認のみ・送信なし】' : '') + describeDigest(r), result: r })
+})
+
 // 管理画面の「今すぐ実行」（業務管理課・管理者のみ。送らない日でも実行できる）
 app.get('/api/trigger-review-reminders', async (c) => {
   const user = await getSessionUser(c.env.DB, getSessionIdFromCookie(c.req.header('Cookie') || null))

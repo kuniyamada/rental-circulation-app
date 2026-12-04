@@ -219,6 +219,7 @@ admin.get('/users', async (c) => {
                   <div class="font-semibold text-gray-800 text-sm">${u.name}</div>
                   ${u.is_admin ? '<span class="text-xs bg-red-100 text-red-600 px-1.5 py-0.5 rounded">管理者</span>' : ''}
                   ${!u.is_active ? '<span class="text-xs bg-gray-100 text-gray-400 px-1.5 py-0.5 rounded">無効</span>' : ''}
+                  ${u.notify_mode === 'digest' ? '<span class="text-xs bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded" title="確認のお願いを11時・14時・17時にまとめて送ります">🕚 まとめて</span>' : u.notify_mode === 'off' ? '<span class="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded" title="確認のお願いを送りません">🔕 送らない</span>' : ''}
                 </td>
                 <td class="px-3 py-3">
                   <span class="${cls} text-xs px-2 py-0.5 rounded-full whitespace-nowrap">${isSupLabel}</span>
@@ -709,7 +710,7 @@ admin.post('/users/:id', async (c) => {
   const body = await c.req.parseBody() as any
   await db.prepare(`
     UPDATE users SET name=?, email=?, department=?, role=?, is_supervisor=?, is_admin=?, supervisor_id=?, is_active=?,
-      lineworks_user_id=?, notify_method=?, updated_at=datetime("now")
+      lineworks_user_id=?, notify_method=?, notify_mode=?, updated_at=datetime("now")
     WHERE id=?
   `).bind(
     body.name, body.email, body.department || null,
@@ -718,6 +719,7 @@ admin.post('/users/:id', async (c) => {
     body.is_active ? 1 : 0,
     body.lineworks_user_id || null,
     body.notify_method || 'email',
+    ['immediate', 'digest', 'off'].includes(body.notify_mode) ? body.notify_mode : 'immediate',
     id
   ).run()
 
@@ -833,6 +835,15 @@ function userForm(user: any, supervisors: any[], opsStaff?: any, honshaStaff?: a
                   <option value="lineworks" ${user?.notify_method === 'lineworks' ? 'selected' : ''}>💬 LINE WORKSのみ</option>
                   <option value="both" ${user?.notify_method === 'both' ? 'selected' : ''}>📧💬 メール + LINE WORKS（両方）</option>
                 </select>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1.5">通知のタイミング（確認のお願い）</label>
+                <select name="notify_mode" class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#396999] outline-none">
+                  <option value="immediate" ${(!user?.notify_mode || user?.notify_mode === 'immediate') ? 'selected' : ''}>⚡ すぐ届く（1件ごと）</option>
+                  <option value="digest" ${user?.notify_mode === 'digest' ? 'selected' : ''}>🕚 まとめて届く（11時・14時・17時）</option>
+                  <option value="off" ${user?.notify_mode === 'off' ? 'selected' : ''}>🔕 送らない</option>
+                </select>
+                <p class="text-xs text-gray-400 mt-1">承認のお願い・再申請・添付の差し替えのお知らせが対象です。差し戻しや完了など申請者へのお知らせは、いつもすぐ届きます。まとめて届く場合、確認待ちが0件の時刻と日曜・祝日・年末年始は送りません。</p>
               </div>
             </div>
           </div>

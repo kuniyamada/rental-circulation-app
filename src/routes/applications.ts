@@ -296,6 +296,9 @@ function memoQuickChips(): string[] {
   return [`${m(0)}月計上`, `${m(1)}月計上`, `${m(1)}月払`, `${m(2)}月払`, '提出期限切れ']
 }
 
+// まとめて通知の対象（確認者への「確認のお願い」）
+const DIGEST_TYPES = ['review_request', 'reapplied', 'att_replaced']
+
 // ============================================================
 // 統合通知ヘルパー: メール + LINE WORKS を通知設定に応じて送信
 // ============================================================
@@ -314,12 +317,13 @@ async function sendNotification(
     returnedFromStep?: number
     appUrl: string
     isTest?: boolean
-  }
+  },
+  opts: { toApplicant?: boolean } = {}
 ): Promise<void> {
   // 受信者の通知設定とLINE WORKS IDを取得
   const recipient = await db.prepare(
-    'SELECT name, email, notify_method, lineworks_user_id FROM users WHERE id = ?'
-  ).bind(recipientId).first() as { name: string; email: string; notify_method: string; lineworks_user_id: string | null } | null
+    'SELECT name, email, notify_method, notify_mode, lineworks_user_id FROM users WHERE id = ?'
+  ).bind(recipientId).first() as { name: string; email: string; notify_method: string; notify_mode: string | null; lineworks_user_id: string | null } | null
 
   // 通知履歴用：appUrl（/applications/{id}）から申請IDを取り出す
   const m = /\/applications\/(\d+)/.exec(data.appUrl || '')
@@ -329,6 +333,21 @@ async function sendNotification(
   if (!recipient) {
     await logNotify(db, { ...base, channel: 'email', status: 'skipped', error: '送信先のユーザーが見つかりません' })
     return
+  }
+
+  // 「確認のお願い」は、その人の通知のタイミング設定に合わせる（まとめて / 送らない）
+  if (DIGEST_TYPES.includes(type) && !opts.toApplicant) {
+    const mode = recipient.notify_mode || 'immediate'
+    if (mode === 'digest' || mode === 'off') {
+      const subject = buildMailSubject(type, data.appNumber)
+      if (mode === 'digest') {
+        await db.prepare('INSERT INTO notify_digest_queue (user_id, application_id, type, app_number, title, applicant_name, comment) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(recipientId, applicationId, type, (data.isTest ? '[TEST] ' : '') + data.appNumber, data.title || '', data.applicantName || '', data.comment || data.reapplyReason || null).run()
+      }
+      await logNotify(db, { ...base, channel: recipient.notify_method === 'lineworks' ? 'lineworks' : 'email', subject, status: 'skipped',
+        error: mode === 'digest' ? 'まとめて通知（11・14・17時）で送ります' : '通知のタイミングが「送らない」のため送っていません' })
+      return
+    }
   }
 
   const method = recipient.notify_method || 'email'
@@ -5659,7 +5678,7 @@ applications.post('/:id/replace-attachment', async (c) => {
     const label = ATT_LABELS[att.file_type] || att.file_type
     const text = `${label}「${att.file_name}」→「${file.name}」（差し替えた人：${user.name}）${reason ? '　ひとこと：' + reason : ''}` + (isOpen ? '' : '　再申請すると、差し替えたファイルが引き継がれます。')
     const isTest = app.is_test === 1
-    runInBackground(c, () => sendNotification(db, 'att_replaced', app.applicant_id, { appNumber: app.application_number, title: app.title, applicantName: app.applicant_name, comment: text, appUrl, isTest }))
+    runInBackground(c, () => sendNotification(db, 'att_replaced', app.applicant_id, { appNumber: app.application_number, title: app.title, applicantName: app.applicant_name, comment: text, appUrl, isTest }, { toApplicant: true }))
   }
   // お知らせ：今の確認者（やり直しなら最初の確認者）と、やり直しで順番が外れた人
   if (isOpen) {

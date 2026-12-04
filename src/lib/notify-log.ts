@@ -46,6 +46,7 @@ export const NOTIFY_TYPE_LABEL: Record<string, string> = {
   recalled: '申請者の取消',
   att_replaced: '添付の差し替え',
   reminder_summary: 'リマインドのまとめ',
+  review_digest: '確認待ちのまとめ',
   inbox_remind_supervisor: '受付リマインド（上長へ）',
   inbox_dup_suspect: '申請済みかもしれない受付',
 }
