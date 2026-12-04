@@ -45,7 +45,7 @@
 
   function makeRow(file) {
     var p = parseName(file.name)
-    var r = { uid: ++seq, file: file, num: p.num, fileName: p.name, mansionId: null, frontId: null, status: '', error: '' }
+    var r = { uid: ++seq, file: file, num: p.num, fileName: p.name, mansionId: null, frontId: null, amount: '', status: '', error: '' }
     applyNumber(r, p.num)
     return r
   }
@@ -102,6 +102,8 @@
         '</td>' +
         '<td class="px-3 py-2"><select data-uid="' + r.uid + '" onchange="Bulk.setFront(this.dataset.uid, this.value)" ' + (locked ? 'disabled' : '') +
           ' class="border border-gray-300 rounded px-2 py-1 text-sm min-w-[140px]">' + frontOptions(r.frontId) + '</select></td>' +
+        '<td class="px-3 py-2 whitespace-nowrap"><input type="text" inputmode="numeric" placeholder="空欄＝自動" value="' + esc(r.amount ? Number(r.amount).toLocaleString() : '') + '" data-uid="' + r.uid + '" onchange="Bulk.setAmount(this.dataset.uid, this.value)" ' + (locked ? 'disabled' : '') +
+          ' title="明細の一部だけ確認してもらうときは、その金額（税込）を入力。空欄なら請求書の合計を自動で読み取ります" class="w-28 px-2 py-1 border rounded text-right text-sm ' + (r.amount ? 'border-amber-400 bg-amber-50' : 'border-gray-300') + '"><span class="ml-1 text-xs text-gray-400">円</span></td>' +
         '<td class="px-3 py-2 text-xs">' + ck.html + '</td>' +
         '<td class="px-3 py-2 text-right">' + (locked ? '' : '<button type="button" data-uid="' + r.uid + '" onclick="Bulk.remove(this.dataset.uid)" class="text-xs px-2 py-1 bg-red-50 text-red-600 hover:bg-red-100 rounded whitespace-nowrap">✕ 外す</button>') + '</td>' +
         '</tr>'
@@ -157,6 +159,12 @@
       r.status = ''; r.error = ''
       render()
     },
+    setAmount: function (uid, v) {
+      var r = byUid(uid); if (!r) return
+      var d = String(v || '').replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0) }).replace(/[^0-9]/g, '')
+      r.amount = d && Number(d) > 0 ? d : ''
+      render()
+    },
     remove: function (uid) {
       rows = rows.filter(function (r) { return String(r.uid) !== String(uid) })
       render()
@@ -183,6 +191,8 @@
       var lines = Object.keys(byFront).map(function (k) { return '・' + k + ' さん：' + byFront[k] + '件' })
       var msg = targets.length + '件の請求書を登録し、担当者ごとにまとめてお知らせを送ります。よろしいですか？\n\n' + lines.join('\n')
       if (warn) msg += '\n\n⚠️ ファイル名と担当者が違う行が ' + warn + '件 あります（黄色の行）。'
+      var withAmt = targets.filter(function (r) { return r.amount })
+      if (withAmt.length) msg += '\n\n✏️ 金額を入力した行（' + withAmt.length + '件）：\n' + withAmt.map(function (r) { var m = findMansion(r.num); return '・' + (m ? m.name : pad3(r.num)) + '：' + Number(r.amount).toLocaleString() + '円（税込）' }).join('\n')
       if (!confirm(msg)) return
 
       submitting = true
@@ -198,6 +208,7 @@
           fd.append('mansion_id', r.mansionId)
           fd.append('front_user_id', r.frontId)
           fd.append('note', note)
+          if (r.amount) fd.append('invoice_amount', r.amount)
           fd.append('pdf_file', r.file, r.file.name)
           var res = await fetch('/inbox/bulk/item', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
           var j = null

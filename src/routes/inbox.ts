@@ -8,7 +8,7 @@ import { budgetConfigured } from '../lib/budget'
 import { maybeSyncAssignees } from '../lib/assignee-sync'
 import { saveLedgerToDrive, estimateFolderConfigured } from '../lib/estimate-ledger'
 import { DriveClient } from '../lib/drive-client'
-import { readInboxAmount, catchUpInBackground, yenCell, vendorCell, cleanVendor } from '../lib/invoice-amount'
+import { readInboxAmount, readInboxVendor, ocrConfigured, catchUpInBackground, yenCell, vendorCell, cleanVendor } from '../lib/invoice-amount'
 import { INBOX_MAX_PDFS, inboxFiles, inboxFileLabel, fileOf, validPdf, putInboxPdf, deleteInboxPdfIfUnused } from '../lib/inbox-files'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
@@ -135,6 +135,32 @@ function pdfPickerHtml(existing: { n: number; name: string; url: string }[], req
           </script>`
 }
 
+
+
+// 登録画面で入力された請求金額（税込）を受付に保存する
+//   AIが読んだ金額のままなら ok、手で直したら manual（手で入れた金額は読み取りで上書きしない）
+//   金額が入っていれば業者名だけ読み、空なら今までどおり金額と業者名を読む
+async function saveInboxAmountFromForm(c: any, inboxId: number, body: any): Promise<void> {
+  const db = c.env.DB as D1Database
+  const one = (v: any) => Array.isArray(v) ? v[0] : v
+  const toNum = (v: any) => {
+    const d = String(one(v) ?? '').replace(/[０-９]/g, (ch: string) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, '')
+    const n = d ? parseInt(d) : 0
+    return n > 0 ? n : null
+  }
+  const amt = toNum(body.invoice_amount)
+  const ai = toNum(body.invoice_amount_ai)
+  const ven = cleanVendor(one(body.vendor_name_ai))
+  if (amt != null) {
+    await db.prepare('UPDATE invoice_inbox SET invoice_amount = ?, amount_status = ?, amount_read_at = datetime(\'now\') WHERE id = ?')
+      .bind(amt, ai != null && ai === amt ? 'ok' : 'manual', inboxId).run()
+  }
+  if (ven) {
+    await db.prepare(`UPDATE invoice_inbox SET vendor_name = ?, vendor_status = 'ok' WHERE id = ?`).bind(ven, inboxId).run()
+  }
+  if (amt == null) runInBackground(c, () => readInboxAmount(c.env, inboxId))
+  else if (!ven) runInBackground(c, () => readInboxVendor(c.env, inboxId))
+}
 
 // ============================================================
 // まとめて登録のお知らせ（担当フロントごとに1通）
@@ -510,6 +536,7 @@ inbox.get('/bulk', async (c) => {
                 <th class="px-3 py-2 text-left">PDF</th>
                 <th class="px-3 py-2 text-left whitespace-nowrap">物件</th>
                 <th class="px-3 py-2 text-left whitespace-nowrap">担当フロント</th>
+                <th class="px-3 py-2 text-left whitespace-nowrap" title="空欄なら請求書の合計を自動で読み取ります">請求金額（税込）<div class="text-[10px] font-normal text-gray-400">明細の一部だけのとき入力</div></th>
                 <th class="px-3 py-2 text-left whitespace-nowrap">確認</th>
                 <th class="px-3 py-2"></th>
               </tr>
@@ -561,8 +588,8 @@ inbox.post('/bulk/item', async (c) => {
     INSERT INTO invoice_inbox (mansion_id, front_user_id, registered_by, attachment_key, attachment_name, note, status, notified_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
   `).bind(mansionId, frontUserId, user.uid, saved.key, saved.name, note, now, now, now).run()
-  // 請求書PDFから請求金額（税込）を読み取る（裏で）
-  runInBackground(c, () => readInboxAmount(c.env, Number(res.meta.last_row_id)))
+  // 請求金額（税込）：行に入力した金額があれば保存（手で入力）。空なら請求書PDFから読み取る（裏で）
+  await saveInboxAmountFromForm(c, Number(res.meta.last_row_id), body)
   return c.json({ ok: true, id: res.meta.last_row_id })
 })
 
@@ -852,6 +879,26 @@ async function renderInboxForm(c: any, editId: number | null) {
           <!-- 請求書PDF添付（最大3つ） -->
           ${pdfPickerHtml(isEdit ? inboxFiles(editItem).map(f => ({ n: f.n, name: f.name, url: `/inbox/${editItem.id}/download?n=${f.n}` })) : [], true)}
 
+          ${!isEdit ? `
+          <!-- 請求金額（税込）：請求書PDFを付けるとAIが合計を読み取る。明細の一部だけ確認してもらうときは手で直す -->
+          <div id="inboxAmountBox" data-ocr="${ocrConfigured(c.env) ? '1' : '0'}">
+            <label class="block text-sm font-semibold text-gray-700 mb-1">請求金額 <span class="text-xs font-bold text-gray-500 ml-1">（税込）</span></label>
+            <div class="flex items-center gap-2 flex-wrap">
+              <div class="relative w-52">
+                <input type="text" name="invoice_amount" id="inboxAmountInput" inputmode="numeric" autocomplete="off"
+                  class="w-full px-3 py-2 pr-8 text-right border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#396999]" placeholder="例）13,200">
+                <span class="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">円</span>
+              </div>
+              <button type="button" id="inboxAmountTax" class="text-xs px-2.5 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50 whitespace-nowrap" title="入力した税抜の金額を税込（10%）にします">×1.1（税抜→税込）</button>
+              <button type="button" id="inboxAmountReset" class="hidden text-xs px-2.5 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50 whitespace-nowrap">↩ 請求書の合計に戻す</button>
+            </div>
+            <input type="hidden" name="invoice_amount_ai" id="inboxAmountAi" value="">
+            <input type="hidden" name="vendor_name_ai" id="inboxVendorAi" value="">
+            <p id="inboxAmountStatus" class="text-xs text-gray-500 mt-1"></p>
+            <p class="text-xs text-gray-400 mt-1">請求書PDFを付けると、AIが請求書の合計を読み取って入れます。<b class="text-gray-600">明細の一部だけを担当者に確認してもらうときは、その金額（税込）に直してから送信</b>してください。空のままでも登録できます（あとで自動で読み取ります）。</p>
+          </div>
+          <script src="/static/inbox-amount.js"></script>` : ''}
+
           ${isEdit ? `
           <!-- 請求金額（税込）：請求書PDFからAIが読み取った金額。違っていたら直す -->
           <div>
@@ -1062,7 +1109,8 @@ async function renderInboxForm(c: any, editId: number | null) {
         const mansionName = (document.getElementById('mansionResult').textContent || '').replace(/\\s+/g, ' ').trim();
         const ok = confirm((IS_EDIT ? '変更を保存します。よろしいですか？（お知らせは送りません）\\n\\n担当フロント：' + frontName + '\\n' : frontName + ' さんに送信します。よろしいですか？\\n\\n')
           + 'マンション：' + mansionName + '\\n'
-          + InboxPdfPicker.names().join('\\n'));
+          + InboxPdfPicker.names().join('\\n')
+          + (window.InboxAmount ? InboxAmount.confirmLine() : ''));
         if (!ok) return false;
         inboxSubmitting = true;
         const btn = document.getElementById('inboxSubmitBtn');
@@ -1144,8 +1192,8 @@ inbox.post('/', async (c) => {
     note, now, now, now).run()
 
   const inboxId = result.meta.last_row_id
-  // 請求書PDFから請求金額（税込）を読み取る（裏で。画面は待たせない）
-  runInBackground(c, () => readInboxAmount(c.env, Number(inboxId)))
+  // 請求金額（税込）：画面で入力・確認した金額を保存。空なら請求書PDFから読み取る（裏で。画面は待たせない）
+  await saveInboxAmountFromForm(c, Number(inboxId), body)
 
   // 管理簿の見積書から登録した場合: 管理簿を「登録・送信済」にして紐付け
   const estimateId = parseInt(String(estIdRaw || '')) || null

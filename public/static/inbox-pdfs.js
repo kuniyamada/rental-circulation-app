@@ -78,6 +78,9 @@
       if (zone) zone.classList.remove('border-red-400', 'bg-red-50')
     }
     sync()
+    // 1つ目（請求書）が変わったことを知らせる（登録画面の請求金額欄が読み取りに使う）
+    var first = list[0] && list[0].kind === 'added' ? list[0].f : null
+    try { document.dispatchEvent(new CustomEvent('inboxpdfs', { detail: { first: first, existing: !!(list[0] && list[0].kind === 'existing') } })) } catch (e) {}
   }
 
   function addFiles(files) {
