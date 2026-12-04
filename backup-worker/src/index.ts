@@ -80,6 +80,9 @@ const BACKUP_TABLES = [
   'lineworks_config',
   'motouke_margins',
   'contract_links',
+  'past_import_batches',
+  'past_payments',
+  'past_aliases',
 ] as const
 
 const R2_PREFIX = 'backups/'

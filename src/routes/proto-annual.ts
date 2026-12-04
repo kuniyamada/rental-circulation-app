@@ -6,6 +6,8 @@
  *   予定 … 業者契約台帳（vendor_contracts.months）
  *   実績 … 回覧と台帳のつなぎ（contract_links, status='linked'）の実施月と金額
  *   回覧の記録が始まった月より前は実績が無いので「記録前」（未着の扱いにしない）
+ *   過去の実績（勘定奉行）… past_payments（台帳の行につながったもの）を「業者への支払い」の実績として紫色で出す
+ *     過去の実績がある台帳の行で、勘定奉行のデータの期間内なのに支払いが無い予定月は「無」
  */
 import { Hono } from 'hono'
 import { layout } from './layout'
@@ -31,7 +33,8 @@ type Contract = {
 type Act = { id: number; application_id: number; contract_id: number; work_month: string; amount: number | null; note: string | null
   application_number: string; invoice_amount: number | null; vendor_name: string | null; td_type: string | null
   mm_vendor: number | null; mm_kumiai: number | null; mm_estimate: number | null; link_n: number
-  cost: number | null; billing: number | null; billFromEst: boolean }
+  cost: number | null; billing: number | null; billFromEst: boolean
+  past?: boolean; alias?: string | null; voucher_date?: string; summary?: string }
 
 // 見方（Q3: A）：業者への支払い／組合への請求／当社の利幅。金額はすべて税込（Q2: A。台帳は×1.1）
 export type View = 'cost' | 'billing' | 'margin'
@@ -45,7 +48,7 @@ const HAS_MARGIN = (t: string) => t === 'motouke' || t === 'itakunai' || t === '
 const isKumichoku = (t: string) => t === 'kumichoku'
 
 type Money = { cost: number | null; billing: number | null; margin: number | null }
-type CellKind = 'done' | 'extra' | 'plan' | 'now' | 'wait' | 'late' | 'before' | 'empty'
+type CellKind = 'done' | 'extra' | 'plan' | 'now' | 'wait' | 'late' | 'before' | 'pmiss' | 'empty'
 type Cell = { kind: CellKind; acts: Act[]; plan: Money | null; act: Money | null; fiscal: boolean; month: number }
 
 function monthsOf(c: Contract): number[] {
@@ -111,6 +114,28 @@ async function build(db: D1Database, year: number) {
     ORDER BY cl.work_month, cl.id
   `).bind(`${year}-%`).all()).results as any as Act[]
   const acts = rawActs.map(actSides)
+  // 過去の実績（勘定奉行）：業者への支払い（税込）
+  let pastRange = { mn: '', mx: '' }
+  try {
+    const pr = await db.prepare(`SELECT MIN(work_month) mn, MAX(work_month) mx FROM past_payments WHERE excluded = 0`).first() as any
+    pastRange = { mn: pr?.mn || '', mx: pr?.mx || '' }
+    const pastRows = (await db.prepare(`
+      SELECT p.id, p.contract_id, p.work_month, p.amount, p.prop_alias, p.voucher_date, p.summary, p.vendor
+      FROM past_payments p LEFT JOIN past_aliases pa ON pa.alias = p.prop_alias
+      WHERE p.excluded = 0 AND p.contract_id IS NOT NULL AND p.work_month LIKE ? AND COALESCE(pa.status, '') <> 'none'
+      ORDER BY p.work_month, p.id
+    `).bind(`${year}-%`).all()).results as any[]
+    for (const p of pastRows) {
+      acts.push({ id: -p.id, application_id: 0, contract_id: p.contract_id, work_month: p.work_month, amount: p.amount, note: null,
+        application_number: '勘定奉行', invoice_amount: p.amount, vendor_name: p.vendor, td_type: null, mm_vendor: null, mm_kumiai: null, mm_estimate: null, link_n: 1,
+        cost: Number(p.amount), billing: null, billFromEst: false, past: true, alias: p.prop_alias, voucher_date: p.voucher_date, summary: p.summary })
+    }
+  } catch (e) { /* 表がまだ無いとき */ }
+  const pastContracts = new Set<number>()
+  try {
+    const pc = (await db.prepare(`SELECT DISTINCT contract_id FROM past_payments WHERE excluded = 0 AND contract_id IS NOT NULL`).all()).results as any[]
+    for (const r of pc) pastContracts.add(Number(r.contract_id))
+  } catch (e) { /* 表がまだ無いとき */ }
   const missing = (await db.prepare(`
     SELECT cl.id, cl.note, a.id AS app_id, a.application_number, a.account_item, a.vendor_name, a.invoice_amount, a.created_at, m.mansion_number, m.name AS mansion_name
     FROM contract_links cl JOIN applications a ON a.id = cl.application_id LEFT JOIN mansions m ON m.id = a.mansion_id
@@ -138,7 +163,8 @@ async function build(db: D1Database, year: number) {
       if (as.length) return { kind: planned ? 'done' : 'extra', acts: as, plan, act: sumMoney(as), fiscal, month: m }
       if (!planned) return { kind: 'empty', acts: [], plan: null, act: null, fiscal, month: m }
       let kind: CellKind
-      if (ym < dataStart) kind = 'before'
+      if (ym < dataStart && pastContracts.has(c.id) && pastRange.mn && ym >= pastRange.mn && ym <= pastRange.mx) kind = 'pmiss'
+      else if (ym < dataStart) kind = 'before'
       else if (ym > nowYm) kind = 'plan'
       else if (ym === nowYm) kind = 'now'
       else if (ym === prevYm) kind = 'wait'
@@ -149,9 +175,11 @@ async function build(db: D1Database, year: number) {
     const doneCnt = cells.filter((x) => x.kind === 'done').length
     const late = cells.some((x) => x.kind === 'late')
     const extra = cells.some((x) => x.kind === 'extra')
-    return { c, pm, cells, planCnt, doneCnt, late, extra }
+    const pmiss = cells.some((x) => x.kind === 'pmiss')
+    const hasPast = cells.some((x) => x.acts.some((a) => a.past))
+    return { c, pm, cells, planCnt, doneCnt, late, extra, pmiss, hasPast }
   })
-  return { rows, missing, dataStart, nowYm }
+  return { rows, missing, dataStart, nowYm, pastRange }
 }
 
 // 見方ごとの数字
@@ -176,10 +204,10 @@ function cellTitle(x: Cell, c: Contract, v: View): string {
   const y = (n: number | null | undefined) => n != null ? yen(n) + '円' : '—'
   const plan = x.plan ? `予定（税込）：業者 ${y(x.plan.cost)}／組合請求 ${y(x.plan.billing)}${x.plan.margin != null ? '／利幅 ' + y(x.plan.margin) : ''}` : ''
   if (x.acts.length) {
-    const lines = x.acts.map((a) => `${a.application_number}：業者 ${y(a.cost)}／組合請求 ${y(a.billing)}${a.billFromEst ? '（見積で仮）' : ''}`)
+    const lines = x.acts.map((a) => a.past ? `勘定奉行 ${a.voucher_date}：${a.summary} ${y(a.cost)}（業者への支払い）` : `${a.application_number}：業者 ${y(a.cost)}／組合請求 ${y(a.billing)}${a.billFromEst ? '（見積で仮）' : ''}`)
     return `${x.kind === 'done' ? '予定どおり実績あり' : '予定外の月の実績'}\n${lines.join('\n')}${plan ? '\n' + plan : ''}${isDiff(x, v) ? '\n※予定と1割以上の差' : ''}${x.act && x.act[v] == null ? '\n※この見方の金額はまだ分かりません' : ''}`
   }
-  const label: Record<string, string> = { before: '（回覧の記録前）', plan: '', now: '（今月）', wait: '（請求待ち：先月分）', late: '（予定月を過ぎて実績なし）' }
+  const label: Record<string, string> = { pmiss: '（勘定奉行のデータの期間内なのに、支払いがありません）', before: '（回覧の記録前）', plan: '', now: '（今月）', wait: '（請求待ち：先月分）', late: '（予定月を過ぎて実績なし）' }
   return `${c.work_name} ${x.month}月 ${plan}${label[x.kind] || ''}${x.plan && x.plan[v] == null ? '\n※台帳にこの見方の金額がありません' : ''}`
 }
 
@@ -188,13 +216,16 @@ function cellHtml(x: Cell, c: Contract, v: View): string {
   const tag = (t: string, cls: string) => `<span class="absolute top-0 left-0.5 text-[9px] font-bold ${cls}">${t}</span>`
   const wrap = (cls: string, inner: string, extraTag = '') => `<td class="relative px-1 py-0.5 text-right text-[11px] leading-tight whitespace-nowrap tabular-nums border-l border-gray-100 ${cls} ${x.fiscal ? 'ring-1 ring-inset ring-purple-300' : ''}" title="${esc(cellTitle(x, c, v))}">${fiscal}${extraTag}${inner}</td>`
   if (x.kind === 'done' || x.kind === 'extra') {
-    const link = x.acts.length === 1 ? `/applications/${x.acts[0].application_id}` : `/proto/links/${x.acts[0].application_id}`
+    const allPast = x.acts.every((a) => a.past)
+    const live = x.acts.find((a) => !a.past)
+    const link = allPast ? `/proto/past/alias?a=${encodeURIComponent(x.acts[0].alias || '')}` : x.acts.length === 1 ? `/applications/${x.acts[0].application_id}` : `/proto/links/${(live || x.acts[0]).application_id}`
     const val = x.act ? x.act[v] : null
     const est = v !== 'cost' && x.acts.some((a) => a.billFromEst)
     const txt = val != null ? yen(val) : '済'
-    const color = x.kind === 'done' ? (val != null && val < 0 ? 'text-red-600' : 'text-emerald-800') : 'text-amber-800'
-    const marks = (x.acts.length > 1 ? tag(x.acts.length + '件', 'text-gray-500') : x.kind === 'extra' ? tag('外', 'text-amber-700') : est ? tag('仮', 'text-gray-500') : '')
-    return wrap(`${x.kind === 'done' ? 'bg-emerald-50' : 'bg-amber-50'} ${isDiff(x, v) ? 'outline outline-1 -outline-offset-1 outline-red-400' : ''}`,
+    const color = allPast ? 'text-violet-800' : x.kind === 'done' ? (val != null && val < 0 ? 'text-red-600' : 'text-emerald-800') : 'text-amber-800'
+    const marks = (x.acts.length > 1 ? tag(x.acts.length + '件', 'text-gray-500') : x.kind === 'extra' ? tag('外', 'text-amber-700') : est ? tag('仮', 'text-gray-500') : allPast ? tag('奉', 'text-violet-500') : '')
+    const bg = allPast ? (x.kind === 'done' ? 'bg-violet-50' : 'bg-violet-50 outline outline-1 -outline-offset-1 outline-amber-400') : x.kind === 'done' ? 'bg-emerald-50' : 'bg-amber-50'
+    return wrap(`${bg} ${isDiff(x, v) ? 'outline outline-1 -outline-offset-1 outline-red-400' : ''}`,
       `<a href="${link}" class="font-bold ${color} hover:underline">${txt}</a>`, marks)
   }
   if (x.kind === 'empty') return wrap('', '')
@@ -202,6 +233,7 @@ function cellHtml(x: Cell, c: Contract, v: View): string {
   const txt = p != null ? yen(p) : '<span class="text-[10px]">○</span>'
   if (x.kind === 'plan') return wrap('', `<span class="text-gray-400">${txt}</span>`)
   if (x.kind === 'before') return wrap('', `<span class="text-gray-300">${txt}</span>`)
+  if (x.kind === 'pmiss') return wrap('bg-gray-50', `<span class="text-gray-400 line-through">${txt}</span>`, tag('無', 'text-violet-600'))
   if (x.kind === 'now') return wrap('bg-sky-50', `<span class="text-sky-700">${txt}</span>`, tag('今', 'text-sky-700'))
   if (x.kind === 'wait') return wrap('bg-yellow-50', `<span class="text-yellow-700">${txt}</span>`, tag('待', 'text-yellow-700'))
   return wrap('bg-red-50', `<span class="text-red-600 font-semibold">${txt}</span>`, tag('未', 'text-red-600'))
@@ -216,10 +248,11 @@ annual.get('/', async (c) => {
   const type = c.req.query('type') || ''
   const flag = c.req.query('flag') || ''
   const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
-  const { rows, missing, dataStart, nowYm } = await build(db, year)
+  const { rows, missing, dataStart, nowYm, pastRange } = await build(db, year)
   const shown = rows.filter((r) => {
     if (type && r.c.contract_type !== type) return false
-    if (flag === 'issue' && !(r.late || r.extra || r.cells.some((x) => isDiff(x, view)))) return false
+    if (flag === 'issue' && !(r.late || r.extra || r.pmiss || r.cells.some((x) => isDiff(x, view)))) return false
+    if (flag === 'past' && !r.hasPast) return false
     if (flag === 'late' && !r.late) return false
     if (flag === 'done' && !r.doneCnt) return false
     if (q) {
@@ -230,8 +263,10 @@ annual.get('/', async (c) => {
   })
   // 合計（表示中の行）
   const all = shown.flatMap((r) => r.cells)
-  const nPlan = all.filter((x) => ['done', 'plan', 'now', 'wait', 'late', 'before'].includes(x.kind)).length
-  const nDone = all.filter((x) => x.kind === 'done').length
+  const nPlan = all.filter((x) => ['done', 'plan', 'now', 'wait', 'late', 'before', 'pmiss'].includes(x.kind)).length
+  const nDone = all.filter((x) => x.kind === 'done' && x.acts.some((a) => !a.past)).length
+  const nPast = all.filter((x) => (x.kind === 'done' || x.kind === 'extra') && x.acts.every((a) => a.past)).length
+  const nPmiss = all.filter((x) => x.kind === 'pmiss').length
   const nLate = all.filter((x) => x.kind === 'late').length
   const nWait = all.filter((x) => x.kind === 'wait').length
   const nExtra = all.filter((x) => x.kind === 'extra').length
@@ -298,6 +333,7 @@ annual.get('/', async (c) => {
         ${chip('行', String(shown.length), '', '台帳の行（表示中）')}
         ${chip('予定', String(nPlan) + '回', '', '予定の回数')}
         ${chip('実績', String(nDone), 'text-emerald-700', '予定どおり実績あり')}
+        ${nPast || nPmiss ? chip('過去', String(nPast), 'text-violet-700', '勘定奉行の支払い（過去の実績）') + chip('無', String(nPmiss), nPmiss ? 'text-violet-700' : '', '勘定奉行のデータの期間内なのに支払いが無い予定月') : ''}
         ${chip('未着', String(nLate), nLate ? 'text-red-600' : '', '予定月を過ぎて実績なし')}
         ${chip('待ち', String(nWait), nWait ? 'text-yellow-700' : '', '先月の予定（請求はこれから）')}
         ${chip('予定外', String(nExtra), nExtra ? 'text-amber-700' : '', '予定外の月の実績')}
@@ -315,7 +351,7 @@ annual.get('/', async (c) => {
       <div class="inline-flex rounded-lg border border-gray-300 overflow-hidden text-xs mr-1" role="group" aria-label="金額の見方">
         ${(Object.keys(VIEWS) as View[]).map((k) => `<a href="/proto/annual?${qs({ view: k === 'cost' ? '' : k })}" title="${esc(VIEWS[k].label + '：' + VIEWS[k].tip)}" class="px-2 py-1 whitespace-nowrap ${view === k ? 'bg-[#396999] text-white font-semibold' : 'bg-white text-gray-600 hover:bg-gray-50'} ${k !== 'cost' ? 'border-l border-gray-300' : ''}">${VIEWS[k].icon} ${VIEWS[k].short}</a>`).join('')}
       </div>
-      ${flagBtn('', 'すべて')}${flagBtn('issue', '⚠ 気になる行')}${flagBtn('late', '未着だけ')}${flagBtn('done', '実績がある行')}
+      ${flagBtn('', 'すべて')}${flagBtn('issue', '⚠ 気になる行')}${flagBtn('late', '未着だけ')}${flagBtn('done', '実績がある行')}${pastRange.mn ? flagBtn('past', '📒 過去の実績がある行') : ''}
       <details class="relative">
         <summary class="list-none cursor-pointer px-2.5 py-1 rounded-full text-xs border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 select-none">ⓘ 表の見方</summary>
         <div class="absolute left-0 top-full mt-1 z-40 w-[560px] max-w-[90vw] bg-white border border-gray-200 rounded-lg shadow-lg p-3 text-xs text-gray-600 space-y-2">
@@ -329,12 +365,14 @@ annual.get('/', async (c) => {
             <span><b class="text-yellow-700">待</b>＝先月の予定（請求はこれから）</span>
             <span><b class="text-red-600">未</b>＝予定月を過ぎて実績なし</span>
             <span><span class="text-gray-300">薄い字</span>＝回覧の記録前</span>
+            <span><span class="px-1 bg-violet-50 text-violet-800 font-bold">12,000</span>＋<b class="text-violet-500">奉</b>＝過去の実績（勘定奉行の支払い・税込）</span>
+            <span><b class="text-violet-600">無</b>＝勘定奉行のデータの期間内なのに支払いなし</span>
             <span><b class="text-gray-500">仮</b>＝組合請求を見積額で仮に計算</span>
             <span><span class="text-gray-400">済</span>＝実績はあるが、この見方の金額は分からない</span>
             <span><span class="text-[10px]">○</span>＝予定はあるが台帳に金額なし</span>
             <span><b class="text-purple-600">決</b>＝決算月</span>
           </div>
-          <p class="text-gray-400">右の列：回数＝実績のあった予定月／年間の予定回数、年間予定＝予定額の合計、実績＝実績額の合計、差＝実績 − 実績のあった月の予定（予定外の月は予定0。多いと赤・少ないと青）。下の合計は「当社が払う分」（当社元請・委託費内・外注・区分不明）と「組合が直接払う分（参考）」に分けています。実績のうち、業者からの請求は「支払い」、当社から組合への請求は「請求」の金額です（元請は組合宛請求書、無ければ見積額で仮）。表の下に「台帳にない作業」の一覧があります。</p>
+          <p class="text-gray-400">右の列：回数＝実績のあった予定月／年間の予定回数、年間予定＝予定額の合計、実績＝実績額の合計、差＝実績 − 実績のあった月の予定（予定外の月は予定0。多いと赤・少ないと青）。下の合計は「当社が払う分」（当社元請・委託費内・外注・区分不明）と「組合が直接払う分（参考）」に分けています。実績のうち、業者からの請求は「支払い」、当社から組合への請求は「請求」の金額です（元請は組合宛請求書、無ければ見積額で仮）。表の下に「台帳にない作業」の一覧があります。${pastRange.mn ? `過去の実績（勘定奉行）は ${esc(pastRange.mn)}〜${esc(pastRange.mx)} の実施月分（伝票日付の前の月）。<a href="/proto/past" class="text-[#396999] underline">取り込み・略称の確認</a>` : ''}</p>
         </div>
       </details>
       ${missing.length ? `<a href="#missingWorks" class="px-2.5 py-1 rounded-full text-xs border border-red-200 bg-red-50 text-red-700 hover:bg-red-100">⚠ 台帳にない作業 ${missing.length}件 ↓</a>` : ''}
@@ -421,7 +459,7 @@ export async function annualCsv(c: any): Promise<Response> {
   const year = parseInt(c.req.query('year') || '') || nowY
   const view: View = (['cost', 'billing', 'margin'].includes(c.req.query('view') || '') ? c.req.query('view') : 'cost') as View
   const { rows } = await build(c.env.DB, year)
-  const ST: Record<string, string> = { plan: '予定', now: '今月', wait: '待ち', late: '未', before: '記録前', empty: '', done: '実績', extra: '予定外' }
+  const ST: Record<string, string> = { pmiss: '支払いなし(過去)', plan: '予定', now: '今月', wait: '待ち', late: '未', before: '記録前', empty: '', done: '実績', extra: '予定外' }
   const cell = (v: any) => `"${String(v ?? '').split('"').join('""')}"`
   const head = ['物件番号', '物件', '作業', '内訳', '業者', '区分', '決算月', '実施月(台帳)', '業者(税抜・1回)', '組合請求(税抜・1回)',
     ...MONTHS.flatMap((m) => [`${m}月 状態`, `${m}月 予定(税込)`, `${m}月 実績(税込)`]), '回数(実績/予定)', '年間予定(税込)', '実績(税込)', '差']
@@ -430,7 +468,7 @@ export async function annualCsv(c: any): Promise<Response> {
     return [
       no3(r.c.m_no ?? r.c.mansion_number), short(r.c.m_name || r.c.mansion_name_raw), r.c.work_name, r.c.work_detail || '', r.c.vendor_name || '',
       ((CONTRACT_TYPES as any)[r.c.contract_type] || CONTRACT_TYPES.unknown).label, r.c.fiscal_month ?? '', r.c.months || '', r.c.cost_ex ?? '', r.c.billing_ex ?? '',
-      ...r.cells.flatMap((x) => [ST[x.kind] + (isDiff(x, view) ? '(金額差)' : ''), x.plan && x.plan[view] != null ? x.plan[view] : '', x.act ? (x.act[view] != null ? x.act[view] : '不明') : '']),
+      ...r.cells.flatMap((x) => [ST[x.kind] + (x.acts.length && x.acts.every((a) => a.past) ? '(勘定奉行)' : '') + (isDiff(x, view) ? '(金額差)' : ''), x.plan && x.plan[view] != null ? x.plan[view] : '', x.act ? (x.act[view] != null ? x.act[view] : '不明') : '']),
       `${r.doneCnt}/${r.planCnt}`, t.plan ?? '', t.act ?? '', t.diff ?? '',
     ].map(cell).join(',')
   })

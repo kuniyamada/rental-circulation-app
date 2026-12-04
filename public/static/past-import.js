@@ -1,0 +1,129 @@
+// 試作：過去の実績（勘定奉行）の取り込み
+//   Excel をブラウザで読み（SheetJS）、見出し「伝票日付」「摘要」のあるシートの行を /proto/past/import に送る
+(function () {
+  var fileEl = document.getElementById('pastFile')
+  var sheetsEl = document.getElementById('pastSheets')
+  var prevEl = document.getElementById('pastPreview')
+  var btn = document.getElementById('pastImportBtn')
+  var statusEl = document.getElementById('pastStatus')
+  var offsetEl = document.getElementById('pastOffset')
+  if (!fileEl || !window.XLSX) return
+  var parsed = [] // { name, rows: [...] }
+  var fileName = ''
+
+  function pad(n) { return (n < 10 ? '0' : '') + n }
+  function toDate(v) {
+    if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + pad(v.getMonth() + 1) + '-' + pad(v.getDate())
+    var s = String(v == null ? '' : v).trim()
+    if (s.length >= 10 && s.charAt(4) === '/' ) s = s.split('/').join('-')
+    if (s.length >= 10 && s.charAt(4) === '-' && s.charAt(7) === '-') return s.slice(0, 10)
+    return ''
+  }
+  function num(v) {
+    if (v == null || v === '') return 0
+    if (typeof v === 'number') return v
+    var s = String(v), d = '', neg = false
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i)
+      if (ch >= '0' && ch <= '9') d += ch
+      else if (ch === '-' || ch === '△' || ch === '▲') neg = true
+    }
+    var n = d ? parseInt(d, 10) : 0
+    return neg ? -n : n
+  }
+  function yen(n) { return Math.round(n).toLocaleString() }
+  function esc(s) { return String(s == null ? '' : s).split('&').join('&amp;').split('<').join('&lt;').split('>').join('&gt;') }
+
+  function parseSheet(ws, name) {
+    var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' })
+    var h = -1, col = {}
+    for (var i = 0; i < Math.min(aoa.length, 15); i++) {
+      var r = aoa[i].map(function (x) { return String(x).trim() })
+      if (r.indexOf('伝票日付') >= 0 && r.indexOf('摘要') >= 0) {
+        h = i
+        r.forEach(function (t, j) { col[t] = j })
+        break
+      }
+    }
+    if (h < 0) return null
+    var get = function (row, k) { return col[k] == null ? '' : row[col[k]] }
+    var rows = []
+    for (var k = h + 1; k < aoa.length; k++) {
+      var row = aoa[k]
+      var date = toDate(get(row, '伝票日付'))
+      var summary = String(get(row, '摘要') || '').trim()
+      var debit = num(get(row, '借方本体金額') !== '' ? get(row, '借方本体金額') : get(row, '借方金額'))
+      var credit = num(get(row, '貸方本体金額') !== '' ? get(row, '貸方本体金額') : get(row, '貸方金額'))
+      if (!date || !summary || (debit - credit) === 0) continue
+      rows.push({ sheet: name, date: date, acc: String(get(row, '勘定科目コード') || ''), sub: String(get(row, '補助科目コード') || ''), no: String(get(row, '伝票No.') || ''),
+        summary: summary, debit: debit, credit: credit, dept: String(get(row, '部門') || '') })
+    }
+    return { name: name, rows: rows }
+  }
+
+  function chosen() {
+    var out = []
+    parsed.forEach(function (s, i) {
+      var cb = document.getElementById('pastSheet' + i)
+      if (cb && cb.checked) out = out.concat(s.rows)
+    })
+    return out
+  }
+  function preview() {
+    var rows = chosen()
+    if (!rows.length) { prevEl.innerHTML = ''; btn.disabled = true; return }
+    var sum = 0, mn = '9999', mx = '0000', vendors = {}
+    rows.forEach(function (r) {
+      sum += r.debit - r.credit
+      if (r.date < mn) mn = r.date
+      if (r.date > mx) mx = r.date
+      var parts = r.summary.split('　')
+      var v = parts.length > 1 ? parts[parts.length - 1] : '（業者なし）'
+      vendors[v] = (vendors[v] || 0) + 1
+    })
+    var vs = Object.keys(vendors).sort(function (a, b) { return vendors[b] - vendors[a] }).slice(0, 8).map(function (v) { return esc(v) + ' ' + vendors[v] + '件' }).join('、')
+    prevEl.innerHTML = '選んだシートの金額のある行：<b>' + rows.length + '行</b>・合計 <b>' + yen(sum) + '円</b>・伝票日付 ' + mn + '〜' + mx + '<br>業者：' + vs +
+      '<br><span class="text-gray-400">金額が空の行は入れません。シートを両方選んでも、同じ行は1回分だけです。</span>'
+    btn.disabled = false
+  }
+
+  fileEl.addEventListener('change', function () {
+    var f = fileEl.files && fileEl.files[0]
+    parsed = []; sheetsEl.innerHTML = ''; prevEl.innerHTML = ''; btn.disabled = true; statusEl.textContent = ''
+    if (!f) return
+    fileName = f.name
+    statusEl.textContent = '読んでいます…'
+    var rd = new FileReader()
+    rd.onload = function (e) {
+      try {
+        var wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellDates: true })
+        wb.SheetNames.forEach(function (n) { var s = parseSheet(wb.Sheets[n], n); if (s) parsed.push(s) })
+      } catch (err) { statusEl.textContent = '読めませんでした：' + err; return }
+      statusEl.textContent = ''
+      if (!parsed.length) { sheetsEl.innerHTML = '<span class="text-red-600 text-xs">「伝票日付」「摘要」の見出しがあるシートが見つかりませんでした</span>'; return }
+      sheetsEl.innerHTML = '<div class="text-xs text-gray-600 mb-1">取り込むシート：</div>' + parsed.map(function (s, i) {
+        return '<label class="inline-flex items-center gap-1 mr-4 text-sm"><input type="checkbox" id="pastSheet' + i + '" ' + (i === parsed.length - 1 ? 'checked' : '') + '> ' + esc(s.name) + ' <span class="text-xs text-gray-400">（' + s.rows.length + '行）</span></label>'
+      }).join('')
+      parsed.forEach(function (_, i) { document.getElementById('pastSheet' + i).addEventListener('change', preview) })
+      preview()
+    }
+    rd.readAsArrayBuffer(f)
+  })
+
+  btn.addEventListener('click', function () {
+    var rows = chosen()
+    if (!rows.length) return
+    if (!confirm(rows.length + '行を取り込みます。よろしいですか？')) return
+    btn.disabled = true
+    statusEl.textContent = '取り込んでいます…（1〜2分かかることがあります）'
+    fetch('/proto/past/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+      body: JSON.stringify({ file_name: fileName, month_offset: parseInt(offsetEl.value, 10), rows: rows }) })
+      .then(function (r) { return r.json() })
+      .then(function (j) {
+        if (!j.ok) { statusEl.textContent = 'できませんでした：' + (j.error || ''); btn.disabled = false; return }
+        alert('取り込みました。\n新しく入った行：' + j.added + '行（' + yen(j.total) + '円）\nすでに入っていた行：' + j.skipped + '行')
+        location.href = '/proto/past'
+      })
+      .catch(function (e) { statusEl.textContent = 'できませんでした：' + e; btn.disabled = false })
+  })
+})()

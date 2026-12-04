@@ -14,6 +14,7 @@ import { jst } from '../lib/notify-log'
 import { ocrConfigured } from '../lib/invoice-amount'
 import links from './proto-links'
 import annual, { annualCsv } from './proto-annual'
+import past from './proto-past'
 import { MOTOUKE_TARGET_WHERE, readMotoukeMargins, readMotoukeOne, countMotoukeUnread, saveMotoukeManual, resetMotoukeField, effectiveFile } from '../lib/motouke-margin'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
@@ -486,6 +487,8 @@ proto.route('/links', links)
 // 年間推移表（予定→実績）
 proto.get('/annual.csv', (c) => annualCsv(c))
 proto.route('/annual', annual)
+// 過去の実績（勘定奉行）
+proto.route('/past', past)
 
 export { resetMotoukeField }
 export default proto
