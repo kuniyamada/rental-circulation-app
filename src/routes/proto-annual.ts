@@ -116,7 +116,7 @@ async function build(db: D1Database, year: number) {
 
 function cellHtml(x: Cell): string {
   const fiscal = x.fiscal ? '<span class="absolute top-0 right-0.5 text-[9px] font-bold text-purple-600" title="決算月">決</span>' : ''
-  const wrap = (cls: string, inner: string) => `<td class="relative px-1 py-1 text-center text-[11px] whitespace-nowrap border-l border-gray-100 ${cls} ${x.fiscal ? 'ring-1 ring-inset ring-purple-300' : ''}" title="${esc(x.title)}">${fiscal}${inner}</td>`
+  const wrap = (cls: string, inner: string) => `<td class="relative px-1 py-0.5 text-center text-[11px] leading-tight whitespace-nowrap border-l border-gray-100 ${cls} ${x.fiscal ? 'ring-1 ring-inset ring-purple-300' : ''}" title="${esc(x.title)}">${fiscal}${inner}</td>`
   if (x.kind === 'done' || x.kind === 'extra') {
     const link = x.acts.length === 1 ? `/applications/${x.acts[0].application_id}` : `/proto/links/${x.acts[0].application_id}`
     return wrap(x.kind === 'done' ? 'bg-emerald-50' : 'bg-amber-50',
@@ -177,86 +177,91 @@ annual.get('/', async (c) => {
     let head = ''
     if (mk !== lastM) {
       lastM = mk
-      head = `<tr class="bg-gray-100"><td colspan="15" class="sticky left-0 px-3 py-1 text-xs font-bold text-gray-700"><span class="text-gray-400 mr-1">${no3(r.c.m_no ?? r.c.mansion_number)}</span>${esc(short(r.c.m_name || r.c.mansion_name_raw))}${r.c.fiscal_month ? `<span class="ml-2 text-[11px] font-semibold text-purple-600">決算 ${r.c.fiscal_month}月</span>` : ''}</td></tr>`
+      head = `<tr class="bg-gray-100"><td colspan="15" class="sticky left-0 px-2 py-0.5 text-[11px] font-bold text-gray-700"><span class="text-gray-400 mr-1">${no3(r.c.m_no ?? r.c.mansion_number)}</span>${esc(short(r.c.m_name || r.c.mansion_name_raw))}${r.c.fiscal_month ? `<span class="ml-2 text-[11px] font-semibold text-purple-600">決算 ${r.c.fiscal_month}月</span>` : ''}</td></tr>`
     }
     return head + `
       <tr class="border-t border-gray-100 hover:bg-gray-50/50">
-        <td class="sticky left-0 z-10 bg-white px-3 py-1.5 text-xs min-w-[260px] max-w-[300px] border-r border-gray-200">
-          <div class="flex items-center gap-1 flex-wrap"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline">${esc(r.c.work_name)}</a>${typeBadge(r.c.contract_type)}${r.late ? '<span class="text-[10px] text-red-600 font-bold">未あり</span>' : ''}</div>
-          <div class="text-gray-500 truncate" title="${esc(r.c.vendor_name || '')}${r.c.work_detail ? '・' + esc(r.c.work_detail) : ''}">${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? `<span class="text-gray-400">・${esc(r.c.work_detail)}</span>` : ''}</div>
+        <td class="sticky left-0 z-10 bg-white px-2 py-0.5 text-xs w-[330px] min-w-[330px] max-w-[330px] border-r border-gray-200" title="${esc(r.c.work_name)}・${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}">
+          <div class="flex items-center gap-1 whitespace-nowrap overflow-hidden"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline shrink-0">${esc(r.c.work_name)}</a><span class="shrink-0">${typeBadge(r.c.contract_type)}</span>${r.late ? '<span class="shrink-0 text-[10px] text-red-600 font-bold">未あり</span>' : ''}<span class="text-gray-500 truncate">${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? `<span class="text-gray-400">・${esc(r.c.work_detail)}</span>` : ''}</span></div>
         </td>
         ${r.cells.map(cellHtml).join('')}
-        <td class="px-2 py-1.5 text-center text-xs whitespace-nowrap border-l border-gray-200"><b class="${r.doneCnt >= r.planCnt && r.planCnt ? 'text-emerald-700' : ''}">${r.doneCnt}</b><span class="text-gray-400">/${r.planCnt}</span></td>
-        <td class="px-2 py-1.5 text-right text-xs tabular-nums whitespace-nowrap">${r.actTotal ? yen(r.actTotal) : '<span class="text-gray-300">—</span>'}</td>
+        <td class="px-2 py-0.5 text-center text-xs whitespace-nowrap border-l border-gray-200"><b class="${r.doneCnt >= r.planCnt && r.planCnt ? 'text-emerald-700' : ''}">${r.doneCnt}</b><span class="text-gray-400">/${r.planCnt}</span></td>
+        <td class="px-2 py-0.5 text-right text-xs tabular-nums whitespace-nowrap">${r.actTotal ? yen(r.actTotal) : '<span class="text-gray-300">—</span>'}</td>
       </tr>`
   }).join('')
 
   const curY = parseInt(nowYm.slice(0, 4)), curM = parseInt(nowYm.slice(5, 7))
+  const chip = (label: string, val: string, cls = '', tip = '') => `<span class="whitespace-nowrap" title="${tip}">${label} <b class="${cls}">${val}</b></span>`
   const content = `
-  <div class="max-w-[1800px] mx-auto space-y-4">
-    <div class="flex items-start justify-between gap-3 flex-wrap">
-      <div>
-        <h2 class="text-xl font-bold text-gray-800">📅 年間推移表（予定 → 実績） <span class="ml-2 align-middle text-[11px] font-semibold bg-purple-100 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-full">試作・山崎さんだけに表示</span></h2>
-        <p class="text-sm text-gray-500 mt-1">業者契約台帳の実施月を「予定（○）」、回覧と台帳のつなぎで決めた実施月・金額を「実績」として、全物件を同じ1月〜12月の列に並べます。紫の「決」は物件ごとの決算月です。回覧の記録は ${esc(dataStart.replace('-', '年'))}月から（それより前の予定は薄い○）。</p>
+  <div class="max-w-[1800px] mx-auto space-y-1.5">
+    <div class="flex items-center gap-x-3 gap-y-1 flex-wrap">
+      <h2 class="text-base font-bold text-gray-800 whitespace-nowrap">📅 年間推移表 <span class="text-xs font-normal text-gray-500">予定→実績</span></h2>
+      <span class="text-[10px] font-semibold bg-purple-100 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded-full whitespace-nowrap">試作・山崎さんだけ</span>
+      <div class="flex items-center gap-x-3 gap-y-0.5 flex-wrap text-xs text-gray-600 bg-white border border-gray-100 rounded-lg px-2.5 py-1">
+        ${chip('行', String(shown.length), '', '台帳の行（表示中）')}
+        ${chip('予定', String(nPlan) + '回', '', '予定の回数')}
+        ${chip('実績', String(nDone), 'text-emerald-700', '予定どおり実績あり')}
+        ${chip('未着', String(nLate), nLate ? 'text-red-600' : '', '予定月を過ぎて実績なし')}
+        ${chip('待ち', String(nWait), nWait ? 'text-yellow-700' : '', '先月の予定（請求はこれから）')}
+        ${chip('予定外', String(nExtra), nExtra ? 'text-amber-700' : '', '予定外の月の実績')}
+        ${chip('金額差', String(nDiff), nDiff ? 'text-amber-700' : '', '台帳の金額×1.1 と1割以上の差')}
       </div>
-      <div class="flex items-center gap-2">
-        <a href="/proto/annual?${qs({ year: String(year - 1) })}" class="px-2 py-1.5 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">◀ ${year - 1}</a>
-        <span class="px-3 py-1.5 bg-[#396999] text-white rounded-lg text-sm font-bold">${year}年</span>
-        <a href="/proto/annual?${qs({ year: String(year + 1) })}" class="px-2 py-1.5 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">${year + 1} ▶</a>
-        <a href="/proto/annual.csv?${qs({})}" class="ml-2 text-sm px-3 py-1.5 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">⬇ CSV</a>
+      <div class="ml-auto flex items-center gap-1.5">
+        <a href="/proto/annual?${qs({ year: String(year - 1) })}" class="px-2 py-1 border border-gray-300 rounded-lg text-xs hover:bg-gray-50">◀ ${year - 1}</a>
+        <span class="px-2.5 py-1 bg-[#396999] text-white rounded-lg text-xs font-bold">${year}年</span>
+        <a href="/proto/annual?${qs({ year: String(year + 1) })}" class="px-2 py-1 border border-gray-300 rounded-lg text-xs hover:bg-gray-50">${year + 1} ▶</a>
+        <a href="/proto/annual.csv?${qs({})}" class="ml-1 text-xs px-2.5 py-1 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">⬇ CSV</a>
       </div>
     </div>
 
-    <div class="grid grid-cols-2 md:grid-cols-6 gap-3">
-      ${card('台帳の行（表示中）', String(shown.length))}
-      ${card('予定（回）', String(nPlan))}
-      ${card('実績あり（予定どおり）', String(nDone), 'text-emerald-700')}
-      ${card('未着（予定月を過ぎて実績なし）', String(nLate), nLate ? 'text-red-600' : '')}
-      ${card('請求待ち（先月分）', String(nWait), nWait ? 'text-yellow-700' : '')}
-      ${card('予定外・金額差', `${nExtra} ／ ${nDiff}`, nExtra || nDiff ? 'text-amber-700' : '')}
-    </div>
-
-    <div class="flex items-center gap-2 flex-wrap">
-      ${flagBtn('', 'すべて')}${flagBtn('issue', '⚠ 気になる行（未着・予定外・金額差）')}${flagBtn('late', '未着だけ')}${flagBtn('done', '実績がある行')}
-      <form method="GET" action="/proto/annual" class="ml-auto flex items-center gap-2">
+    <div class="flex items-center gap-1.5 flex-wrap">
+      ${flagBtn('', 'すべて')}${flagBtn('issue', '⚠ 気になる行')}${flagBtn('late', '未着だけ')}${flagBtn('done', '実績がある行')}
+      <details class="relative">
+        <summary class="list-none cursor-pointer px-2.5 py-1 rounded-full text-xs border border-gray-300 bg-white text-gray-600 hover:bg-gray-50 select-none">ⓘ 見方</summary>
+        <div class="absolute left-0 top-full mt-1 z-40 w-[560px] max-w-[90vw] bg-white border border-gray-200 rounded-lg shadow-lg p-3 text-xs text-gray-600 space-y-2">
+          <p>業者契約台帳の実施月を「予定（○）」、回覧と台帳のつなぎで決めた実施月・金額を「実績」として、全物件を同じ1月〜12月の列に並べます。回覧の記録は ${esc(dataStart.replace('-', '年'))}月から（それより前の予定は薄い○）。</p>
+          <div class="flex items-center gap-x-3 gap-y-1 flex-wrap">
+            <span><span class="text-sky-500">○</span> 予定</span>
+            <span><span class="px-1 bg-sky-50 text-sky-700">○今月</span></span>
+            <span><span class="px-1 bg-yellow-50 text-yellow-700">待ち</span>＝先月の予定（請求はこれから）</span>
+            <span><span class="px-1 bg-red-50 text-red-600 font-bold">未</span>＝予定月を過ぎて実績なし</span>
+            <span><span class="px-1 bg-emerald-50 text-emerald-800 font-semibold">金額</span>＝実績（予定どおり）</span>
+            <span><span class="px-1 bg-amber-50 text-amber-800 font-semibold">金額</span>＝予定外の月の実績</span>
+            <span><span class="text-red-600 font-bold">金額差</span>＝台帳の金額×1.1 と1割以上の差</span>
+            <span><span class="text-gray-300">○</span>＝回覧の記録前</span>
+            <span><span class="text-purple-600 font-bold">決</span>＝決算月</span>
+          </div>
+          <p class="text-gray-400">実績の金額は、つないだときに入れた金額（無ければ回覧の請求金額・税込）。金額差は、業者からの請求なら業者の金額×1.1、当社からの請求なら組合請求額×1.1 とくらべています。表の下に「台帳にない作業」の一覧があります。</p>
+        </div>
+      </details>
+      ${missing.length ? `<a href="#missingWorks" class="px-2.5 py-1 rounded-full text-xs border border-red-200 bg-red-50 text-red-700 hover:bg-red-100">⚠ 台帳にない作業 ${missing.length}件 ↓</a>` : ''}
+      <form method="GET" action="/proto/annual" class="ml-auto flex items-center gap-1.5">
         <input type="hidden" name="year" value="${year}">
         ${flag ? `<input type="hidden" name="flag" value="${esc(flag)}">` : ''}
-        <select name="type" onchange="this.form.submit()" class="px-2 py-1.5 border border-gray-300 rounded-lg text-sm">
+        <select name="type" onchange="this.form.submit()" class="px-2 py-1 border border-gray-300 rounded-lg text-xs">
           <option value="">区分：すべて</option>
           ${Object.entries(CONTRACT_TYPES).map(([k, v]) => `<option value="${k}" ${type === k ? 'selected' : ''}>${esc((v as any).label)}</option>`).join('')}
         </select>
-        <input type="text" name="q" value="${esc(q)}" placeholder="物件・作業・業者" class="w-52 px-3 py-1.5 border border-gray-300 rounded-lg text-sm">
-        <button class="px-3 py-1.5 bg-[#396999] text-white rounded-lg text-sm">検索</button>
+        <input type="text" name="q" value="${esc(q)}" placeholder="物件・作業・業者" class="w-44 px-2.5 py-1 border border-gray-300 rounded-lg text-xs">
+        <button class="px-2.5 py-1 bg-[#396999] text-white rounded-lg text-xs">検索</button>
       </form>
     </div>
 
-    <div class="flex items-center gap-3 flex-wrap text-[11px] text-gray-600">
-      <span><span class="text-sky-500">○</span> 予定</span>
-      <span class="px-1.5 bg-sky-50 text-sky-700">○今月</span>
-      <span class="px-1.5 bg-yellow-50 text-yellow-700">待ち</span>＝先月の予定（請求はこれから）
-      <span class="px-1.5 bg-red-50 text-red-600 font-bold">未</span>＝予定月を過ぎて実績なし
-      <span class="px-1.5 bg-emerald-50 text-emerald-800 font-semibold">金額</span>＝実績（予定どおり）
-      <span class="px-1.5 bg-amber-50 text-amber-800 font-semibold">金額</span>＝予定外の月の実績
-      <span class="text-red-600 font-bold">金額差</span>＝台帳の金額×1.1 と1割以上の差
-      <span class="text-gray-300">○</span>＝回覧の記録前
-      <span class="text-purple-600 font-bold">決</span>＝決算月
-    </div>
-
-    <section class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-auto max-h-[75vh]">
+    <section id="annualTableWrap" class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-auto" style="max-height: calc(100vh - 140px)">
       <table class="w-full text-sm border-collapse">
         <thead class="bg-gray-50 text-xs text-gray-500 sticky top-0 z-20">
           <tr>
-            <th class="sticky left-0 z-30 bg-gray-50 px-3 py-2 text-left border-r border-gray-200">作業・業者</th>
-            ${MONTHS.map((m) => `<th class="px-1 py-2 text-center w-[68px] border-l border-gray-100 ${year === curY && m === curM ? 'bg-sky-100 text-sky-800' : ''}">${m}月</th>`).join('')}
-            <th class="px-2 py-2 text-center border-l border-gray-200" title="実績のあった予定月 / 年間の予定回数">実績/予定</th>
-            <th class="px-2 py-2 text-right">実績計（税込）</th>
+            <th class="sticky left-0 z-30 bg-gray-50 px-2 py-1 text-left border-r border-gray-200">作業・区分・業者</th>
+            ${MONTHS.map((m) => `<th class="px-1 py-1 text-center w-[68px] border-l border-gray-100 ${year === curY && m === curM ? 'bg-sky-100 text-sky-800' : ''}">${m}月</th>`).join('')}
+            <th class="px-2 py-1 text-center whitespace-nowrap border-l border-gray-200" title="実績のあった予定月 / 年間の予定回数">実績/予定</th>
+            <th class="px-2 py-1 text-right whitespace-nowrap" title="実績の合計（税込）">実績計</th>
           </tr>
         </thead>
         <tbody>${body || '<tr><td colspan="15" class="px-3 py-8 text-center text-gray-400">該当する台帳の行がありません</td></tr>'}</tbody>
         <tfoot class="bg-gray-50 text-xs sticky bottom-0 z-20">
           <tr class="border-t-2 border-gray-300">
-            <td class="sticky left-0 z-30 bg-gray-50 px-3 py-1.5 font-bold text-gray-700 border-r border-gray-200">月の合計（実績 件／予定 件）</td>
-            ${MONTHS.map((_, i) => `<td class="px-1 py-1.5 text-center whitespace-nowrap border-l border-gray-100"><div class="tabular-nums font-semibold">${monthSum[i] ? yen(monthSum[i]) : '—'}</div><div class="text-[10px] text-gray-400">${monthDone[i]}／${monthPlan[i]}</div></td>`).join('')}
+            <td class="sticky left-0 z-30 bg-gray-50 px-2 py-0.5 font-bold text-gray-700 border-r border-gray-200">月の合計（実績件／予定件）</td>
+            ${MONTHS.map((_, i) => `<td class="px-1 py-0.5 text-center leading-tight whitespace-nowrap border-l border-gray-100"><div class="tabular-nums font-semibold">${monthSum[i] ? yen(monthSum[i]) : '—'}</div><div class="text-[10px] text-gray-400">${monthDone[i]}／${monthPlan[i]}</div></td>`).join('')}
             <td class="px-2 py-1.5 text-center border-l border-gray-200">${nDone}/${nPlan}</td>
             <td class="px-2 py-1.5 text-right tabular-nums font-bold">${yen(monthSum.reduce((s, v) => s + v, 0))}</td>
           </tr>
@@ -264,7 +269,7 @@ annual.get('/', async (c) => {
       </table>
     </section>
 
-    <section class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
+    <section id="missingWorks" class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden scroll-mt-2">
       <h3 class="px-4 py-2 text-sm font-bold text-gray-700 border-b border-gray-100">⚠ 台帳にない作業（回覧と台帳のつなぎで「台帳にない」にしたもの）<span class="ml-2 text-xs font-normal text-gray-400">台帳に行を足すと、来年の予定になります</span></h3>
       <table class="w-full text-xs">
         <thead class="bg-gray-50 text-gray-500"><tr><th class="px-3 py-1.5 text-left">回覧</th><th class="px-3 py-1.5 text-left">物件</th><th class="px-3 py-1.5 text-left">科目</th><th class="px-3 py-1.5 text-left">業者</th><th class="px-3 py-1.5 text-right">金額</th><th class="px-3 py-1.5 text-left">メモ</th><th class="px-3 py-1.5"></th></tr></thead>
@@ -281,9 +286,22 @@ annual.get('/', async (c) => {
         </tbody>
       </table>
     </section>
-    <p class="text-xs text-gray-400">※ 実績の金額は、つないだときに入れた金額（無ければ回覧の請求金額・税込）。金額差は、業者からの請求なら業者の金額×1.1、当社からの請求なら組合請求額×1.1 とくらべています。実績は「回覧と台帳のつなぎ」でつないだ分だけです。</p>
+    <script>
+      (function () {
+        var wrap = document.getElementById('annualTableWrap')
+        if (!wrap) return
+        function fit() {
+          var top = wrap.getBoundingClientRect().top + window.scrollY
+          var h = window.innerHeight - (top - window.scrollY) - 10
+          if (window.innerWidth < 1024) h = window.innerHeight - 90
+          wrap.style.maxHeight = Math.max(280, h) + 'px'
+        }
+        fit()
+        window.addEventListener('resize', fit)
+      })()
+    </script>
   </div>`
-  return c.html(layout('年間推移表（試作）', content, user))
+  return c.html(layout('年間推移表（試作）', content, user, { compact: true }))
 })
 
 export async function annualCsv(c: any): Promise<Response> {

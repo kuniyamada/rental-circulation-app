@@ -560,7 +560,8 @@ export function reviewReturnScript(): string {
   return `<script>${reviewReturnScriptBody()}</script>`
 }
 
-export function layout(title: string, content: string, user: any): string {
+// opts.compact: ページ見出し（h1）を出さず、余白を小さくする（表を広く見せたい画面用）
+export function layout(title: string, content: string, user: any, opts: { compact?: boolean } = {}): string {
   const roleLabel: Record<string, string> = {
     front: '担当者',
     front_supervisor: '担当者/上司',
@@ -635,9 +636,9 @@ export function layout(title: string, content: string, user: any): string {
     <div id="overlay" onclick="toggleSidebar()" class="fixed inset-0 bg-black bg-opacity-40 z-30 hidden lg:hidden"></div>
 
     <!-- メインコンテンツ -->
-    <main class="main-area flex-1 min-w-0 lg:ml-64 p-3 sm:p-4 lg:p-6 pb-20 lg:pb-6 transition-[margin] duration-200">
+    <main class="main-area flex-1 min-w-0 lg:ml-64 ${opts.compact ? 'p-2 sm:p-3 pb-20 lg:pb-3' : 'p-3 sm:p-4 lg:p-6 pb-20 lg:pb-6'} transition-[margin] duration-200">
       <div class="max-w-[1920px] mx-auto">
-        <h1 class="text-lg sm:text-xl font-bold text-gray-800 mb-4 sm:mb-6">${title}</h1>
+        ${opts.compact ? '' : `<h1 class="text-lg sm:text-xl font-bold text-gray-800 mb-4 sm:mb-6">${title}</h1>`}
         ${content}
       </div>
     </main>
