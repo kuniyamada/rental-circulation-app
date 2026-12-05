@@ -18,6 +18,12 @@ export const CONTRACT_TYPES: Record<string, { label: string; cls: string; billLa
   kumichoku: { label: '組合直接', cls: 'bg-gray-100 text-gray-700 border-gray-200',       billLabel: '組合の支払額（参考）', hint: '業者が管理組合へ直接請求する（当社の利幅なし）' },
   unknown:   { label: '区分不明', cls: 'bg-red-100 text-red-700 border-red-200',          billLabel: '組合への請求額', hint: '区分を決めてください' },
 }
+// 物件名の末尾の「管理組合」を外す（「〜駐車場 組合」など、管理組合で終わらない名前はそのまま）
+function listName(v: any): string {
+  const s = String(v || '').trim()
+  for (const w of [' 管理組合', '　管理組合', '管理組合']) if (s.endsWith(w) && s.length > w.length) return s.slice(0, -w.length).trim()
+  return s
+}
 const SOURCES: Record<string, string> = { yoshinaga: '吉永BS', sakura: '桜総合', manual: '手入力' }
 const HAS_MARGIN = (t: string) => t === 'motouke' || t === 'itakunai' || t === 'shitauke'
 
@@ -123,10 +129,12 @@ contracts.get('/', async (c) => {
     const mg = marginOf(r)
     const months = monthsOf(r.months)
     const notes = String(r.import_notes || '').split('\n').filter(Boolean)
-    const mName = r.mansion_name || r.mansion_name_raw || ''
+    const mFull = r.mansion_name || r.mansion_name_raw || ''
+    // 一覧では末尾の「管理組合」だけ外す（列を広く使うため。詳細画面・CSVは正式名のまま）
+    const mName = listName(mFull)
     return `<tr class="contract-row border-t ${first ? 'border-gray-300' : 'border-gray-100'} hover:bg-blue-50 cursor-pointer" onclick="location.href='/contracts/${r.id}'">
       <td class="px-2 py-1.5 text-gray-500 text-xs whitespace-nowrap align-top">${first ? esc(r.mansion_number) : ''}</td>
-      <td class="px-2 py-1.5 align-top whitespace-nowrap ${first ? 'font-semibold text-gray-800' : 'text-gray-300'}">${first ? esc(mName) : '〃'}</td>
+      <td class="px-2 py-1.5 align-top whitespace-nowrap ${first ? 'font-semibold text-gray-800' : 'text-gray-300'}"${first && mFull !== mName ? ` title="${esc(mFull)}"` : ''}>${first ? esc(mName) : '〃'}</td>
       <td class="px-2 py-1.5 align-top"><div class="text-gray-800">${esc(r.work_name)}</div>${r.work_detail ? `<div class="text-[11px] text-gray-400 truncate max-w-[180px]" title="${esc(r.work_detail)}">${esc(r.work_detail)}</div>` : ''}</td>
       <td class="px-2 py-1.5 align-top text-gray-700 whitespace-nowrap max-w-[150px] truncate" title="${esc(r.vendor_name)}">${esc(r.vendor_name || '—')}</td>
       <td class="px-2 py-1.5 align-top">${typeBadge(r.contract_type)}<div class="text-[10px] text-gray-400 mt-0.5">${SOURCES[r.source] || ''}</div></td>
