@@ -137,7 +137,7 @@ contracts.get('/', async (c) => {
       <td class="px-2 py-1.5 align-top whitespace-nowrap ${first ? 'font-semibold text-gray-800' : 'text-gray-300'}"${first && mFull !== mName ? ` title="${esc(mFull)}"` : ''}>${first ? esc(mName) : '〃'}</td>
       <td class="px-2 py-1.5 align-top"><div class="text-gray-800"${r.work_detail ? ` title="内訳：${esc(r.work_detail)}"` : ''}>${esc(r.work_name)}</div></td>
       <td class="px-2 py-1.5 align-top text-gray-700 whitespace-nowrap max-w-[150px] truncate" title="${esc(r.vendor_name)}">${esc(r.vendor_name || '—')}</td>
-      <td class="px-2 py-1.5 align-top">${typeBadge(r.contract_type)}<div class="text-[10px] text-gray-400 mt-0.5">${SOURCES[r.source] || ''}</div></td>
+      <td class="px-2 py-1.5 align-top whitespace-nowrap">${typeBadge(r.contract_type)}${SOURCES[r.source] ? `<span class="ml-1 text-[10px] text-gray-400">${SOURCES[r.source]}</span>` : ''}</td>
       <td class="px-2 py-1.5 align-top text-right tabular-nums whitespace-nowrap">${yen(r.cost_ex)}</td>
       <td class="px-2 py-1.5 align-top text-right tabular-nums whitespace-nowrap">${yen(r.billing_ex)}</td>
       <td class="px-2 py-1.5 align-top text-right tabular-nums whitespace-nowrap font-semibold ${mg.per === null ? 'text-gray-300' : mg.per <= 0 ? 'text-red-600 bg-red-50' : 'text-emerald-700'}">${mg.per === null ? '—' : yen(mg.per)}</td>
