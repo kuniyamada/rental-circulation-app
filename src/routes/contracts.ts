@@ -135,7 +135,7 @@ contracts.get('/', async (c) => {
     return `<tr class="contract-row border-t ${first ? 'border-gray-300' : 'border-gray-100'} hover:bg-blue-50 cursor-pointer" onclick="location.href='/contracts/${r.id}'">
       <td class="px-2 py-1.5 text-gray-500 text-xs whitespace-nowrap align-top">${first ? esc(r.mansion_number) : ''}</td>
       <td class="px-2 py-1.5 align-top whitespace-nowrap ${first ? 'font-semibold text-gray-800' : 'text-gray-300'}"${first && mFull !== mName ? ` title="${esc(mFull)}"` : ''}>${first ? esc(mName) : '〃'}</td>
-      <td class="px-2 py-1.5 align-top"><div class="text-gray-800">${esc(r.work_name)}</div>${r.work_detail ? `<div class="text-[11px] text-gray-400 truncate max-w-[180px]" title="${esc(r.work_detail)}">${esc(r.work_detail)}</div>` : ''}</td>
+      <td class="px-2 py-1.5 align-top"><div class="text-gray-800"${r.work_detail ? ` title="内訳：${esc(r.work_detail)}"` : ''}>${esc(r.work_name)}</div></td>
       <td class="px-2 py-1.5 align-top text-gray-700 whitespace-nowrap max-w-[150px] truncate" title="${esc(r.vendor_name)}">${esc(r.vendor_name || '—')}</td>
       <td class="px-2 py-1.5 align-top">${typeBadge(r.contract_type)}<div class="text-[10px] text-gray-400 mt-0.5">${SOURCES[r.source] || ''}</div></td>
       <td class="px-2 py-1.5 align-top text-right tabular-nums whitespace-nowrap">${yen(r.cost_ex)}</td>
