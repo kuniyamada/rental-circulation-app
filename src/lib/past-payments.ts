@@ -162,7 +162,7 @@ export function matchContract(row: { voucher_date: string; work: string | null; 
 }
 
 async function loadContracts(db: D1Database): Promise<LinkContract[]> {
-  return (await db.prepare(`SELECT id, mansion_id, work_name, work_detail, vendor_name, contract_type, cost_ex, billing_ex, times_per_year, months, check_status
+  return (await db.prepare(`SELECT id, mansion_id, work_name, work_detail, vendor_name, contract_type, cost_ex, billing_ex, old_cost_ex, old_billing_ex, times_per_year, months, check_status
     FROM vendor_contracts WHERE is_active = 1 AND mansion_id IS NOT NULL`).all()).results as any
 }
 
@@ -174,13 +174,13 @@ async function runBatch(db: D1Database, stmts: D1PreparedStatement[]) {
 export async function rematch(db: D1Database, where: string, binds: any[] = []): Promise<number> {
   await db.prepare(`UPDATE past_payments SET mansion_id = (SELECT pa.mansion_id FROM past_aliases pa WHERE pa.alias = past_payments.prop_alias AND pa.status IN ('auto','guess','confirmed'))
     WHERE ${where}`).bind(...binds).run()
-  const rows = (await db.prepare(`SELECT id, voucher_date, work, vendor, amount, prop_alias, mansion_id, match_mode FROM past_payments WHERE ${where}`).bind(...binds).all()).results as any[]
+  const rows = (await db.prepare(`SELECT id, voucher_date, work, vendor, amount, prop_alias, mansion_id, match_mode, source, kamoku, work_month FROM past_payments WHERE ${where}`).bind(...binds).all()).results as any[]
   const contracts = await loadContracts(db)
   const stmts: D1PreparedStatement[] = []
   for (const r of rows) {
     if (r.match_mode === 'manual') continue
     if (r.mansion_id == null) { stmts.push(db.prepare(`UPDATE past_payments SET contract_id = NULL, match_mode = 'none', match_score = NULL WHERE id = ?`).bind(r.id)); continue }
-    const m = matchContract(r, contracts)
+    const m = r.source === 'front' ? matchFront(r, contracts) : matchContract(r, contracts)
     stmts.push(db.prepare(`UPDATE past_payments SET contract_id = ?, match_mode = ?, match_score = ? WHERE id = ?`).bind(m.contract_id, m.contract_id ? 'auto' : 'none', m.score, r.id))
   }
   await runBatch(db, stmts)
@@ -236,6 +236,151 @@ export async function importPast(db: D1Database, input: { file_name: string; mon
     await runBatch(db, aliases.filter((a) => !known.has(a)).map((a) => {
       const g = guessMansion(a, mansions)
       return db.prepare(`INSERT OR IGNORE INTO past_aliases (alias, mansion_id, status) VALUES (?, ?, ?)`).bind(a, g.mansion_id, g.status)
+    }))
+  }
+  await rematch(db, 'batch_id = ?', [batchId])
+  return { batchId, sent: prepared.length, added: fresh.length, skipped: prepared.length - fresh.length, total }
+}
+
+// ============================================================
+// FRONT INFO（会計情報 > 債権債務 > 支払一覧）：組合の会計から業者に払った分
+//   金額は組合が払った額（税込）。年間推移表では「組合への請求」の見方に出す（side='billing'）
+//   実施月＝支払内容の「(N月分)」。無ければ仕訳日の月
+// ============================================================
+export type FrontRowIn = { no: string; name?: string; date: string; seiri?: string; kubun?: string; naiyo: string; vendor?: string; kaikei?: string; kamoku?: string; amount: number; biko?: string }
+
+function digitsBack(s: string, end: number): { v: string; start: number } {
+  let i = end
+  while (i > 0) { const ch = s.charAt(i - 1); if (ch >= '0' && ch <= '9') i--; else break }
+  return { v: s.slice(i, end), start: i }
+}
+
+// 支払内容から実施月（例：「共用特別清掃(12月分)」を 2026/02 に計上 → 2025-12）
+export function frontWorkMonth(naiyo: string, journalYm: string): string {
+  const t = toHalf(String(naiyo || ''))
+  let at = t.indexOf('月分')
+  if (at < 0) { const a = t.indexOf('月)'); at = a >= 0 ? a : t.indexOf('月）') }
+  if (at < 0) return journalYm
+  const m = digitsBack(t, at)
+  const mon = parseInt(m.v)
+  if (!(mon >= 1 && mon <= 12)) return journalYm
+  if (t.charAt(m.start - 1) === '年') {
+    const y = digitsBack(t, m.start - 1)
+    let yy = parseInt(y.v)
+    if (yy > 0 && yy < 100) yy += 2000
+    if (yy >= 2000) return `${yy}-${String(mon).padStart(2, '0')}`
+  }
+  const jy = parseInt(journalYm.slice(0, 4)), jm = parseInt(journalYm.slice(5, 7))
+  let best = '', bestD = 99
+  for (const y of [jy - 1, jy, jy + 1]) {
+    const d = Math.abs((y * 12 + mon) - (jy * 12 + jm))
+    if (d < bestD) { bestD = d; best = `${y}-${String(mon).padStart(2, '0')}` }
+  }
+  return best
+}
+
+// 支払内容から「(N月分)」などを取った作業名
+export function frontWorkName(naiyo: string): string {
+  let t = String(naiyo || '').trim()
+  for (const [o, cl] of [['(', ')'], ['（', '）']]) {
+    const i = t.lastIndexOf(o)
+    if (i > 0 && t.endsWith(cl)) {
+      const inner = t.slice(i + 1, -1)
+      if (inner.includes('月')) t = t.slice(0, i).trim()
+    }
+  }
+  return t
+}
+
+// FRONT INFO の作業の言葉 → 台帳の作業名に入っている言葉（上から順に最初に当たったものだけを見る）
+const FRONT_WORK: [string, string[]][] = [
+  ['ガラス', ['ガラス']], ['貯水槽', ['貯水槽']], ['受水槽', ['貯水槽']], ['連結送水', ['連結送水']],
+  ['消防', ['消防']], ['消火', ['消防']], ['防災', ['消防']],
+  ['排水管', ['排水管']], ['雑排水', ['排水管']], ['洗管', ['排水管']],
+  // 台帳では増圧ポンプの点検を「給排水設備点検」にまとめていることが多い
+  ['増圧', ['増圧', 'ポンプ', '給排水', '給水']], ['ポンプ', ['増圧', 'ポンプ', '給排水', '給水']],
+  ['給排水', ['給排水', '排水設備']], ['給水', ['給排水', '給水', '増圧']], ['衛生設備', ['給排水', '排水設備']],
+  ['日常清掃', ['日常']], ['特別清掃', ['定期清掃']], ['定期清掃', ['定期清掃']], ['清掃', ['定期清掃']],
+]
+// 1回だけの工事・修理（台帳の作業にはつながない → 「台帳にない作業」）
+const ONE_OFF_WORDS = ['交換', '修理', '補修', '取替', '取り替', '取付', '取り付', '立会']
+const ONE_OFF_KAMOKU = ['修繕']
+function frontWork(text: string, workName: string): boolean | null {
+  for (const [k, ledger] of FRONT_WORK) if (text.includes(k)) return ledger.some((w) => workName.includes(w))
+  return null
+}
+
+function monthsOfC(c: any): number[] {
+  return String(c.months || '').split(',').map((m) => parseInt(m)).filter((m) => m >= 1 && m <= 12)
+}
+
+// FRONT INFO の1行 → 台帳の行（作業＋（金額 か 実施月）、または 金額ぴったり＋実施月）
+//   金額は 組合請求額・前の組合請求額・業者の金額・前の業者の金額（どれも×1.1）とくらべる
+export function matchFront(row: { work: string | null; kamoku: string | null; vendor: string | null; amount: number; mansion_id: number; work_month: string }, contracts: LinkContract[]): { contract_id: number | null; score: number | null } {
+  const cs = contracts.filter((c) => c.mansion_id === row.mansion_id)
+  if (!cs.length) return { contract_id: null, score: null }
+  const text = [row.work, row.kamoku].filter(Boolean).join(' ')
+  if (ONE_OFF_WORDS.some((w) => String(row.work || '').includes(w)) || ONE_OFF_KAMOKU.some((w) => String(row.kamoku || '').includes(w))) return { contract_id: null, score: 0 }
+  const mon = parseInt(row.work_month.slice(5, 7))
+  const scored = cs.map((c: any) => {
+    const work = frontWork(text, String(c.work_name || ''))
+    const vals = [c.billing_ex, c.old_billing_ex, c.cost_ex, c.old_cost_ex].filter((v: any) => v != null && v > 0).map((v: number) => Math.round(v * 1.1))
+    let amount: 'exact' | 'near' | null = null
+    for (const v of vals) { const d = Math.abs(row.amount - v) / v; if (d <= 0.02) { amount = 'exact'; break } if (d <= 0.1) amount = 'near' }
+    const monthOk = monthsOfC(c).includes(mon)
+    let score = 0
+    if (work === true) score += 40
+    if (work === false) score -= 20
+    if (amount === 'exact') score += 30
+    if (amount === 'near') score += 10
+    if (monthOk) score += 20
+    return { c, score, work, amount, monthOk }
+  }).sort((a, b) => b.score - a.score)
+  const top = scored[0], second = scored[1]?.score ?? -99
+  const ok = (top.work === true && (top.amount != null || top.monthOk)) || (top.work !== false && top.amount === 'exact' && top.monthOk)
+  if (ok && top.score - second >= 15) return { contract_id: top.c.id, score: Math.max(0, Math.min(100, top.score + 10)) }
+  return { contract_id: null, score: Math.max(0, top.score) }
+}
+
+export async function importFront(db: D1Database, input: { file_name: string; rows: FrontRowIn[]; user_id: number }) {
+  const rows = input.rows.filter((r) => r && r.no && r.date && String(r.date).length >= 10 && Number(r.amount) && r.kubun !== '仕訳')
+  const seen = new Map<string, number>()
+  const prepared = rows.map((r) => {
+    const no = String(parseInt(String(r.no)) || r.no)
+    const no3 = no.padStart(3, '0')
+    const date = String(r.date).slice(0, 10)
+    const amount = Math.round(Number(r.amount))
+    const base = ['front', no3, date, String(r.seiri || ''), String(r.naiyo || ''), amount].join('|')
+    const n = (seen.get(base) || 0) + 1
+    seen.set(base, n)
+    const note = [r.biko || '', r.kaikei && r.kaikei !== '管理費会計' ? r.kaikei : ''].filter(Boolean).join('／') || null
+    return { key: base + '|' + n, no, no3, alias: `${no3} ${String(r.name || '').trim()}`.trim(), date, amount, r, note,
+      ym: frontWorkMonth(String(r.naiyo || ''), date.slice(0, 7)), work: frontWorkName(String(r.naiyo || '')) }
+  })
+  const batch = await db.prepare(`INSERT INTO past_import_batches (file_name, sheet_names, month_offset, row_count, created_by, kind) VALUES (?, ?, 0, ?, ?, 'front')`)
+    .bind(input.file_name.slice(0, 200), '明細', prepared.length, input.user_id).run()
+  const batchId = Number(batch.meta.last_row_id)
+  const exists = new Set<string>()
+  for (let i = 0; i < prepared.length; i += 80) {
+    const keys = prepared.slice(i, i + 80).map((x) => x.key)
+    const rs = (await db.prepare(`SELECT row_key FROM past_payments WHERE row_key IN (${keys.map(() => '?').join(',')})`).bind(...keys).all()).results as any[]
+    for (const k of rs) exists.add(k.row_key)
+  }
+  const fresh = prepared.filter((x) => !exists.has(x.key))
+  await runBatch(db, fresh.map((x) => db.prepare(`INSERT OR IGNORE INTO past_payments
+      (batch_id, row_key, voucher_date, voucher_no, summary, prop_alias, work, vendor, amount, work_month, source, side, mansion_no, note, kamoku)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'front', 'billing', ?, ?, ?)`)
+    .bind(batchId, x.key, x.date, x.r.seiri != null ? String(x.r.seiri) : null, String(x.r.naiyo || ''), x.alias, x.work || null, x.r.vendor || null, x.amount, x.ym, x.no3, x.note, x.r.kamoku || null)))
+  const total = fresh.reduce((s2, x) => s2 + x.amount, 0)
+  await db.prepare(`UPDATE past_import_batches SET added_count = ?, total_amount = ? WHERE id = ?`).bind(fresh.length, total, batchId).run()
+  // 物件No → マンション（番号で決まるので「自動（一致）」）
+  const aliases = [...new Map(fresh.map((x) => [x.alias, x.no])).entries()]
+  if (aliases.length) {
+    const ms = (await db.prepare(`SELECT id, mansion_number FROM mansions WHERE mansion_number IS NOT NULL`).all()).results as any[]
+    const byNo = new Map(ms.map((m) => [String(m.mansion_number), m.id]))
+    await runBatch(db, aliases.map(([a, no]) => {
+      const mid = byNo.get(no) ?? null
+      return db.prepare(`INSERT OR IGNORE INTO past_aliases (alias, mansion_id, status) VALUES (?, ?, ?)`).bind(a, mid, mid ? 'auto' : 'unknown')
     }))
   }
   await rematch(db, 'batch_id = ?', [batchId])

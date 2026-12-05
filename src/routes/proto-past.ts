@@ -12,7 +12,7 @@ import { Hono } from 'hono'
 import { layout } from './layout'
 import { jst } from '../lib/notify-log'
 import { CONTRACT_TYPES } from './contracts'
-import { importPast, rematch, expandAlias } from '../lib/past-payments'
+import { importPast, importFront, rematch, expandAlias } from '../lib/past-payments'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
 const past = new Hono<{ Bindings: Bindings }>()
@@ -46,7 +46,7 @@ past.get('/', async (c) => {
     db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(amount),0) s, MIN(voucher_date) mn, MAX(voucher_date) mx,
         SUM(CASE WHEN contract_id IS NOT NULL THEN 1 ELSE 0 END) linked, SUM(CASE WHEN mansion_id IS NOT NULL THEN 1 ELSE 0 END) withM FROM past_payments WHERE excluded = 0`).first() as any,
     db.prepare(`SELECT p.prop_alias AS alias, COUNT(*) n, SUM(p.amount) s, MIN(p.work_month) mn, MAX(p.work_month) mx,
-        SUM(CASE WHEN p.contract_id IS NOT NULL THEN 1 ELSE 0 END) linked, GROUP_CONCAT(DISTINCT p.work) works, GROUP_CONCAT(DISTINCT p.vendor) vendors,
+        SUM(CASE WHEN p.contract_id IS NOT NULL THEN 1 ELSE 0 END) linked, GROUP_CONCAT(DISTINCT p.work) works, GROUP_CONCAT(DISTINCT p.vendor) vendors, GROUP_CONCAT(DISTINCT p.source) sources,
         pa.status, pa.mansion_id, m.mansion_number, m.name AS mansion_name
       FROM past_payments p LEFT JOIN past_aliases pa ON pa.alias = p.prop_alias LEFT JOIN mansions m ON m.id = pa.mansion_id
       WHERE p.excluded = 0 GROUP BY p.prop_alias ORDER BY CASE pa.status WHEN 'unknown' THEN 0 WHEN 'guess' THEN 1 WHEN 'auto' THEN 2 WHEN 'confirmed' THEN 3 ELSE 4 END, p.prop_alias`).all(),
@@ -73,7 +73,11 @@ past.get('/', async (c) => {
 
     <section class="bg-white rounded-xl border border-gray-100 shadow-sm p-4 space-y-3" id="pastImport">
       <h3 class="text-sm font-bold text-gray-700">① Excel を取り込む</h3>
-      <p class="text-xs text-gray-500">勘定奉行の「取引明細リスト」をそのまま選んでください。摘要の「物件の略称　作業　業者」を分けて、物件と業者契約台帳の行に自動で結びつけます。<b>同じ行は何回取り込んでも1回分だけ</b>です。金額は勘定奉行の金額をそのまま（税込）使います。</p>
+      <p class="text-xs text-gray-500">次の2種類の Excel を取り込めます（シートの見出しで自動で見分けます）。どちらも物件と業者契約台帳の行に自動で結びつけます。<b>同じ行は何回取り込んでも1回分だけ</b>です。金額はそのまま（税込）使います。</p>
+      <ul class="text-xs text-gray-500 list-disc pl-5 space-y-0.5">
+        <li><span class="text-[10px] px-1 rounded bg-violet-50 text-violet-700 border border-violet-200">勘定奉行</span> 「取引明細リスト」…当社が業者に払った分。摘要の「物件の略称　作業　業者」を分けます。年間推移表では「💴 支払い」の見方に出ます</li>
+        <li><span class="text-[10px] px-1 rounded bg-teal-50 text-teal-700 border border-teal-200">FRONT INFO</span> 「支払一覧」の明細シート…組合の会計から業者に払った分。物件Noで物件を決め、支払内容の「(◯月分)」を実施月にします。年間推移表では「🧾 請求」の見方に出ます</li>
+      </ul>
       <div class="flex items-center gap-3 flex-wrap text-sm">
         <input type="file" id="pastFile" accept=".xlsx,.xls" class="text-sm">
         <label class="text-xs text-gray-600">実施月：
@@ -117,19 +121,20 @@ past.get('/', async (c) => {
             const s = a.status || 'unknown'
             const ex = expandAlias(a.alias || '')
             return `<tr class="${s === 'none' ? 'text-gray-400' : ''}">
-            <td class="px-3 py-1.5 whitespace-nowrap"><a href="/proto/past/alias?a=${encodeURIComponent(a.alias || '')}" class="font-semibold text-[#396999] hover:underline">${esc(a.alias || '（なし）')}</a>${ex.brand ? `<div class="text-[10px] text-gray-400">${esc(ex.full)}？</div>` : ''}</td>
+            <td class="px-3 py-1.5 whitespace-nowrap">${String(a.sources || '').includes('front') ? '<span class="text-[10px] px-1 rounded bg-teal-50 text-teal-700 border border-teal-200 mr-1">FRONT</span>' : '<span class="text-[10px] px-1 rounded bg-violet-50 text-violet-700 border border-violet-200 mr-1">奉行</span>'}<a href="/proto/past/alias?a=${encodeURIComponent(a.alias || '')}" class="font-semibold text-[#396999] hover:underline">${esc(a.alias || '（なし）')}</a>${ex.brand && !String(a.sources || '').includes('front') ? `<div class="text-[10px] text-gray-400">${esc(ex.full)}？</div>` : ''}</td>
             <td class="px-3 py-1.5 text-gray-600 max-w-[260px] truncate" title="${esc(a.works || '')}／${esc(a.vendors || '')}">${esc(a.works || '—')}<span class="text-gray-400">／${esc(a.vendors || '')}</span></td>
             <td class="px-3 py-1.5 text-right tabular-nums">${a.n}</td>
             <td class="px-3 py-1.5 text-right tabular-nums">${yen(a.s)}</td>
             <td class="px-3 py-1.5 whitespace-nowrap text-gray-500">${esc(a.mn)}〜${esc(a.mx)}</td>
             <td class="px-3 py-1.5">
+              ${String(a.sources || '') === 'front' && s === 'auto' ? `<div class="flex items-center gap-1.5"><span class="text-gray-700"><span class="text-gray-400">${no3(a.mansion_number)}</span> ${esc(short(a.mansion_name))}</span>${badge('auto')}<a href="/proto/past/alias?a=${encodeURIComponent(a.alias || '')}" class="text-[11px] text-gray-400 hover:underline">変更</a></div>` : `
               <form method="POST" action="/proto/past/alias" class="flex items-center gap-1.5 flex-wrap">
                 <input type="hidden" name="alias" value="${esc(a.alias || '')}"><input type="hidden" name="back" value="${esc(st)}">
                 <select name="mansion_id" class="px-1.5 py-0.5 border border-gray-300 rounded text-xs max-w-[240px]">${mopts(a.mansion_id)}</select>
                 <button name="act" value="set" class="px-2 py-0.5 bg-[#396999] text-white rounded">決める</button>
                 <button name="act" value="none" class="px-2 py-0.5 border border-gray-300 rounded text-gray-600 hover:bg-gray-50" title="マンションではない（システム料・消耗品など）">対象外</button>
                 ${badge(s)}
-              </form>
+              </form>`}
             </td>
             <td class="px-3 py-1.5 text-center whitespace-nowrap"><b class="${a.linked >= a.n ? 'text-emerald-700' : a.linked ? 'text-amber-700' : 'text-gray-400'}">${a.linked}</b><span class="text-gray-400">/${a.n}</span></td>
             <td class="px-3 py-1.5 text-right"><a href="/proto/past/alias?a=${encodeURIComponent(a.alias || '')}" class="px-2 py-0.5 border border-gray-300 rounded text-gray-600 hover:bg-gray-50 whitespace-nowrap">作業ごと ›</a></td>
@@ -147,7 +152,7 @@ past.get('/', async (c) => {
           ${(batches.results as any[]).map((b) => `<tr>
             <td class="px-3 py-1.5 whitespace-nowrap">${esc(jst(b.created_at, 16))}</td>
             <td class="px-3 py-1.5">${esc(b.file_name)}<span class="text-gray-400">${b.sheet_names ? '（' + esc(b.sheet_names) + '）' : ''}</span></td>
-            <td class="px-3 py-1.5">${b.month_offset === 0 ? '同じ月' : '前の月'}</td>
+            <td class="px-3 py-1.5">${b.kind === 'front' ? '<span class="text-[10px] px-1 rounded bg-teal-50 text-teal-700 border border-teal-200">FRONT INFO</span> 支払内容の月' : '<span class="text-[10px] px-1 rounded bg-violet-50 text-violet-700 border border-violet-200">勘定奉行</span> ' + (b.month_offset === 0 ? '同じ月' : '前の月')}</td>
             <td class="px-3 py-1.5 text-right tabular-nums">${b.row_count}</td>
             <td class="px-3 py-1.5 text-right tabular-nums">${b.added_count}${b.live !== b.added_count ? `<span class="text-gray-400">（今 ${b.live}）</span>` : ''}</td>
             <td class="px-3 py-1.5 text-right tabular-nums">${yen(b.total_amount)}</td>
@@ -159,7 +164,7 @@ past.get('/', async (c) => {
     </section>
   </div>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script src="/static/past-import.js?v=1"></script>`
+  <script src="/static/past-import.js?v=2"></script>`
   return c.html(layout('過去の実績（試作）', content, user, { compact: true }))
 })
 
@@ -169,7 +174,9 @@ past.post('/import', async (c) => {
   try { body = await c.req.json() } catch { return c.json({ ok: false, error: '読み取れませんでした' }, 400) }
   const rows = Array.isArray(body?.rows) ? body.rows.slice(0, 20000) : []
   if (!rows.length) return c.json({ ok: false, error: '行がありません' }, 400)
-  const r = await importPast(c.env.DB, { file_name: String(body.file_name || ''), month_offset: Number(body.month_offset) === 0 ? 0 : -1, rows, user_id: user.real_uid || user.uid })
+  const r = body.kind === 'front'
+    ? await importFront(c.env.DB, { file_name: String(body.file_name || ''), rows, user_id: user.real_uid || user.uid })
+    : await importPast(c.env.DB, { file_name: String(body.file_name || ''), month_offset: Number(body.month_offset) === 0 ? 0 : -1, rows, user_id: user.real_uid || user.uid })
   return c.json({ ok: true, ...r })
 })
 
@@ -256,7 +263,7 @@ past.get('/alias', async (c) => {
         <span class="text-gray-600">台帳の行：</span>
         <select name="contract_id" class="px-2 py-1 border border-gray-300 rounded text-xs max-w-[520px]">
           <option value="">（選んでください）</option>
-          ${contracts.map((ct: any) => `<option value="${ct.id}" ${String(cid) === String(ct.id) ? 'selected' : ''}>${esc(ct.work_name)}・${esc(ct.vendor_name || '業者未定')}・業者 ${yen(ct.cost_ex != null ? Math.round(ct.cost_ex * 1.1) : null)}円（税込）・${esc(ct.months || '月なし')}月</option>`).join('')}
+          ${contracts.map((ct: any) => `<option value="${ct.id}" ${String(cid) === String(ct.id) ? 'selected' : ''}>${esc(ct.work_name)}・${esc(ct.vendor_name || '業者未定')}・業者 ${yen(ct.cost_ex != null ? Math.round(ct.cost_ex * 1.1) : null)}円・組合請求 ${yen(ct.billing_ex != null ? Math.round(ct.billing_ex * 1.1) : null)}円（税込）・${esc(ct.months || '月なし')}月</option>`).join('')}
         </select>
         <button name="act" value="set" class="px-2.5 py-1 bg-[#396999] text-white rounded">この行にする</button>
         <button name="act" value="missing" class="px-2.5 py-1 border border-gray-300 rounded text-gray-600 hover:bg-gray-50">台帳にない</button>
