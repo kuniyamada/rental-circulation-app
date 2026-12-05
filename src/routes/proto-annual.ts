@@ -60,14 +60,14 @@ function typeBadge(t: string): string {
   return `<span class="inline-block text-[10px] px-1 py-px rounded border ${ct.cls}">${esc(ct.label)}</span>`
 }
 // この年の終わりまでに、台帳の業者がまだ始まっていない（＝前の業者の年）
-const beforeStart = (c: { start_date: string | null }, year: number) => {
+export const beforeStart = (c: { start_date: string | null }, year: number) => {
   const sy = String(c.start_date || '').slice(0, 4)
   return !!sy && String(year) < sy
 }
 // 区分ボタン（Q②: A。いくつでも選べる）
-const TYPE_BTNS: [string, string][] = [['motouke', '元請'], ['itakunai', '委託内'], ['shitauke', '外注'], ['kumichoku', '組直'], ['unknown', '不明']]
-const typeKey = (t: any) => (CONTRACT_TYPES as any)[t] ? String(t) : 'unknown'
-const parseTypes = (v: string) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter((x) => (CONTRACT_TYPES as any)[x]))]
+export const TYPE_BTNS: [string, string][] = [['motouke', '元請'], ['itakunai', '委託内'], ['shitauke', '外注'], ['kumichoku', '組直'], ['unknown', '不明']]
+export const typeKey = (t: any) => (CONTRACT_TYPES as any)[t] ? String(t) : 'unknown'
+export const parseTypes = (v: string) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter((x) => (CONTRACT_TYPES as any)[x]))]
 // 業者名を短く（㈱・株式会社などを取る）
 const vendorShort = (v: any) => {
   let s = String(v || '').trim()
@@ -113,13 +113,13 @@ function sumMoney(as: Act[]): Money {
 }
 
 // 過去の実績の出どころ（見方ごとに分ける：支払い＝勘定奉行、請求＝FRONT INFO）
-const PAST_SRC: Record<string, { label: string; tag: string; bg: string; text: string; tagCls: string; name: string }> = {
+export const PAST_SRC: Record<string, { label: string; tag: string; bg: string; text: string; tagCls: string; name: string }> = {
   kanjo: { label: '勘定奉行', tag: '奉', bg: 'bg-violet-50', text: 'text-violet-800', tagCls: 'text-violet-500', name: 'text-violet-700' },
   front: { label: 'FRONT INFO', tag: '組', bg: 'bg-teal-50', text: 'text-teal-800', tagCls: 'text-teal-600', name: 'text-teal-700' },
 }
 const pastSideOf = (v: View) => v === 'cost' ? 'cost' : v === 'billing' ? 'billing' : ''
 
-async function build(db: D1Database, year: number, view: View = 'cost') {
+export async function build(db: D1Database, year: number, view: View = 'cost') {
   const side = pastSideOf(view)
   const contracts = (await db.prepare(`
     SELECT vc.*, m.mansion_number AS m_no, m.name AS m_name
@@ -234,7 +234,7 @@ async function build(db: D1Database, year: number, view: View = 'cost') {
 }
 
 // 見方ごとの数字
-function isDiff(x: Cell, v: View): boolean {
+export function isDiff(x: Cell, v: View): boolean {
   if (!x.act || !x.plan) return false
   const a = x.act[v], p = x.plan[v]
   return a != null && p != null && Math.abs(p) > 0 && Math.abs(a - p) / Math.abs(p) > 0.1

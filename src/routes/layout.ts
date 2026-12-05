@@ -475,6 +475,7 @@ export function sidebarNav(user: any, title: string): string {
         ${heading('試作（山崎さんだけ）')}
         ${item('/proto/motouke', '元請の利益一覧', title.includes('元請の利益一覧'), '<span class="w-4 text-center text-sm leading-none">💹</span>')}
         ${item('/proto/links', '回覧と台帳のつなぎ', title.includes('回覧と台帳のつなぎ'), '<span class="w-4 text-center text-sm leading-none">🔗</span>')}
+        ${item('/proto/bukken', '物件ごとの年間計画', title.includes('物件ごとの年間計画'), '<span class="w-4 text-center text-sm leading-none">🏠</span>')}
         ${item('/proto/annual', '年間推移表', title.includes('年間推移表'), '<span class="w-4 text-center text-sm leading-none">📅</span>')}
         ${item('/proto/past', '過去の実績（勘定奉行）', title.includes('過去の実績'), '<span class="w-4 text-center text-sm leading-none">📒</span>')}
         ` : ''}

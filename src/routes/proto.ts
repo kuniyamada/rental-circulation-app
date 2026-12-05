@@ -15,6 +15,7 @@ import { ocrConfigured } from '../lib/invoice-amount'
 import links from './proto-links'
 import annual, { annualCsv } from './proto-annual'
 import past from './proto-past'
+import bukken, { bukkenCsv } from './proto-bukken'
 import { MOTOUKE_TARGET_WHERE, readMotoukeMargins, readMotoukeOne, countMotoukeUnread, saveMotoukeManual, resetMotoukeField, effectiveFile } from '../lib/motouke-margin'
 
 type Bindings = { DB: D1Database; R2: R2Bucket; [k: string]: any }
@@ -489,6 +490,9 @@ proto.get('/annual.csv', (c) => annualCsv(c))
 proto.route('/annual', annual)
 // 過去の実績（勘定奉行）
 proto.route('/past', past)
+// 物件ごとの年間計画（物件が主役の見方）
+proto.get('/bukken.csv', (c) => bukkenCsv(c))
+proto.route('/bukken', bukken)
 
 export { resetMotoukeField }
 export default proto
