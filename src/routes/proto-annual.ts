@@ -59,6 +59,11 @@ function typeBadge(t: string): string {
   const ct = (CONTRACT_TYPES as any)[t] || CONTRACT_TYPES.unknown
   return `<span class="inline-block text-[10px] px-1 py-px rounded border ${ct.cls}">${esc(ct.label)}</span>`
 }
+// この年の終わりまでに、台帳の業者がまだ始まっていない（＝前の業者の年）
+const beforeStart = (c: { start_date: string | null }, year: number) => {
+  const sy = String(c.start_date || '').slice(0, 4)
+  return !!sy && String(year) < sy
+}
 // 区分ボタン（Q②: A。いくつでも選べる）
 const TYPE_BTNS: [string, string][] = [['motouke', '元請'], ['itakunai', '委託内'], ['shitauke', '外注'], ['kumichoku', '組直'], ['unknown', '不明']]
 const typeKey = (t: any) => (CONTRACT_TYPES as any)[t] ? String(t) : 'unknown'
@@ -362,8 +367,8 @@ annual.get('/', async (c) => {
     }
     return head + `
       <tr class="border-t border-gray-100 hover:bg-gray-50/50">
-        <td class="sticky left-0 z-10 bg-white px-2 py-0.5 text-xs w-[330px] min-w-[330px] max-w-[330px] border-r border-gray-200" title="${esc(r.c.work_name)}・${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}${r.pastVendors.length ? '\n' + pastLabel + 'での支払い先（' + year + '年）：' + esc(r.pastVendors.map((v) => v.name + '（〜' + v.last.replace('-', '年') + '月分）').join('、')) + '\n今の台帳の業者：' + esc(r.c.vendor_name || '業者未定') : ''}">
-          <div class="flex items-center gap-1 whitespace-nowrap overflow-hidden"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline shrink-0">${esc(r.c.work_name)}</a><span class="shrink-0">${typeBadge(r.c.contract_type)}</span>${r.late ? '<span class="shrink-0 text-[10px] text-red-600 font-bold">未あり</span>' : ''}<span class="text-gray-500 truncate">${r.pastVendors.length ? `<span class="${view === 'billing' ? 'text-teal-700' : 'text-violet-700'} font-semibold">${esc(r.pastVendors.map((v) => v.name).join('・'))}</span><span class="text-gray-400 mx-0.5">→</span>` : ''}${esc(r.c.vendor_name || '業者未定')}</span></div>
+        <td class="sticky left-0 z-10 bg-white px-2 py-0.5 text-xs w-[330px] min-w-[330px] max-w-[330px] border-r border-gray-200" title="${esc(r.c.work_name)}・${esc(r.c.vendor_name || '業者未定')}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}${r.pastVendors.length ? '\n' + pastLabel + 'での支払い先（' + year + '年）：' + esc(r.pastVendors.map((v) => v.name + '（〜' + v.last.replace('-', '年') + '月分）').join('、')) + (beforeStart(r.c, year) ? '\n' + esc(String(r.c.start_date || '').slice(0, 7).replace('-', '年')) + '月から：' + esc(r.c.vendor_name || '業者未定') : '\n今の台帳の業者：' + esc(r.c.vendor_name || '業者未定')) : ''}">
+          <div class="flex items-center gap-1 whitespace-nowrap overflow-hidden"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline shrink-0">${esc(r.c.work_name)}</a><span class="shrink-0">${typeBadge(r.c.contract_type)}</span>${r.late ? '<span class="shrink-0 text-[10px] text-red-600 font-bold">未あり</span>' : ''}<span class="text-gray-500 truncate">${r.pastVendors.length ? `<span class="${view === 'billing' ? 'text-teal-700' : 'text-violet-700'} font-semibold">${esc(r.pastVendors.map((v) => v.name).join('・'))}</span>${beforeStart(r.c, year) ? '' : '<span class="text-gray-400 mx-0.5">→</span>'}` : ''}${r.pastVendors.length && beforeStart(r.c, year) ? '' : esc(r.c.vendor_name || '業者未定')}</span></div>
         </td>
         ${r.cells.map((x) => cellHtml(x, r.c, view)).join('')}
         ${(() => {
@@ -425,7 +430,7 @@ annual.get('/', async (c) => {
             <span><span class="px-1 bg-violet-50 text-violet-800 font-bold">12,000</span>＋<b class="text-violet-500">奉</b>＝過去の実績（勘定奉行：当社が業者に払った額・税込）…「💴 支払い」の見方だけ</span>
             <span><span class="px-1 bg-teal-50 text-teal-800 font-bold">12,000</span>＋<b class="text-teal-600">組</b>＝過去の実績（FRONT INFO：組合の会計から業者に払った額・税込）…「🧾 請求」の見方だけ</span>
             <span><b class="text-violet-600">無</b>＝過去の支払いデータの期間内なのに支払いなし（台帳の開始日より前だけ）</span>
-            <span><span class="text-violet-700 font-semibold">吉永ビルサービス</span><span class="text-gray-400">→</span>八幸産業＝その年に勘定奉行で払っていた業者 → 今の台帳の業者</span>
+            <span><span class="text-violet-700 font-semibold">吉永ビルサービス</span><span class="text-gray-400">→</span>八幸産業＝その年の途中で業者が替わった（替わる前の年は、その年の業者だけを出します）</span>
             <span>台帳の「開始日」（この業者になった日）より前の予定は出しません（前の業者の支払いがあれば紫で出します）</span>
             <span>右上の「区分」ボタンはいくつでも選べます</span>
             <span><b class="text-gray-500">仮</b>＝組合請求を見積額で仮に計算</span>
