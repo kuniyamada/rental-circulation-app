@@ -48,6 +48,7 @@ const STATUS: Record<string, { icon: string; label: string; cls: string; tip: st
   ok:    { icon: '🟢', label: '予定どおり', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', tip: '実績があり、問題は見つかっていません' },
   none:  { icon: '⚪', label: '実績なし', cls: 'bg-gray-50 text-gray-500 border-gray-200', tip: 'この年はまだ実績がありません（回覧の記録前・過去のデータなし）' },
 }
+// （物件一覧の作業の行でも detailCell を使う）
 const KIND_LABEL: Record<string, string> = { done: '済', extra: '予定外の月の実績', late: '未着（予定の月を過ぎて実績なし）', wait: '請求待ち（先月分）', now: '今月', plan: '予定', before: '予定（回覧の記録前）', pmiss: '過去のデータの期間なのに支払いなし', empty: '' }
 
 async function buildMerged(db: D1Database, year: number) {
@@ -204,24 +205,42 @@ bukken.get('/', async (c) => {
   const nowYm = (jst(new Date().toISOString(), 10) || '').slice(0, 7)
   const curY = parseInt(nowYm.slice(0, 4)), curM = parseInt(nowYm.slice(5, 7))
 
-  const body = props.map((p) => {
+  const body = props.map((p, pi) => {
+    const k = 'p' + pi
     const href = p.mid != null ? `/proto/bukken/${p.mid}?year=${f.year}` : ''
     const types = new Map<string, number>()
     for (const r of p.rows) types.set(typeKey(r.c.contract_type), (types.get(typeKey(r.c.contract_type)) || 0) + 1)
     const st = STATUS[p.status]
-    return `<tr class="border-t border-gray-100 hover:bg-blue-50 ${href ? 'cursor-pointer' : ''}" ${href ? `onclick="location.href='${href}'"` : ''}>
-      <td class="sticky left-0 z-10 bg-white px-2 py-1 whitespace-nowrap border-r border-gray-100">
-        ${href ? `<a href="${href}" class="hover:underline">` : ''}<span class="text-gray-400 text-xs tabular-nums mr-1">${no3(p.no)}</span><span class="font-semibold text-gray-800">${esc(p.name)}</span>${href ? '</a>' : ''}
-        ${p.fiscal ? `<span class="ml-1 text-[10px] text-purple-600">決算${p.fiscal}月</span>` : ''}
+    const head = `<tr class="bk-head bg-[#E3EEF8] border-t-2 border-[#9DBBD9] cursor-pointer hover:bg-[#D5E5F2]" data-k="${k}" onclick="BK.toggle(this)" title="押すと、この物件の作業をたたむ／開く">
+      <td class="sticky left-0 z-10 bg-[#E3EEF8] px-2 py-1 whitespace-nowrap border-r border-[#C9DCEC] border-l-4 border-l-[#396999]">
+        <span class="bk-arrow inline-block w-3 text-[#396999] text-[10px]">▼</span><span class="text-[#396999] text-xs tabular-nums mr-1">${no3(p.no)}</span><span class="font-bold text-[#1F3F66]">${esc(p.name)}</span>
+        ${p.fiscal ? `<span class="ml-1 text-[10px] font-semibold text-purple-700">決算${p.fiscal}月</span>` : ''}
+        ${href ? `<a href="${href}" onclick="event.stopPropagation()" class="ml-2 text-[11px] text-[#396999] hover:underline" title="回覧との照合・台帳にない作業も見る">詳細 ›</a>` : ''}
       </td>
-      <td class="px-2 py-1 text-xs text-gray-600 whitespace-nowrap">${esc(p.front || '—')}</td>
-      <td class="px-2 py-1"><div class="flex gap-0.5 flex-wrap max-w-[150px]">${[...types.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => typeChip(t, n)).join('')}</div></td>
-      <td class="px-2 py-1 whitespace-nowrap"><div class="flex gap-px">${p.strip.map((s, i) => stripCell(s, i + 1, p.fiscal)).join('')}</div></td>
+      <td class="px-2 py-1"><div class="flex gap-0.5 flex-wrap max-w-[200px]">${[...types.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => typeChip(t, n)).join('')}</div></td>
+      ${p.strip.map((sx, i) => `<td class="px-0 py-1 text-center">${stripCell(sx, i + 1, p.fiscal)}</td>`).join('')}
       <td class="px-2 py-1 text-center text-xs whitespace-nowrap tabular-nums"><b class="${p.planCnt && p.doneCnt >= p.planCnt ? 'text-emerald-700' : ''}">${p.doneCnt}</b><span class="text-gray-400">/${p.planCnt}</span></td>
       <td class="px-2 py-1 text-right text-xs whitespace-nowrap">${money2(p.actCost, p.planCost)}</td>
       <td class="px-2 py-1 text-right text-xs whitespace-nowrap">${money2(p.actBill, p.planBill)}</td>
       <td class="px-2 py-1 whitespace-nowrap"><span class="text-[11px] px-1.5 py-0.5 rounded-full border ${st.cls}" title="${esc(st.tip)}">${st.icon} ${st.label}${p.status === 'late' ? ' ' + p.late : p.status === 'check' ? ' ' + p.check : ''}</span></td>
     </tr>`
+    const works = p.rows.map((r) => {
+      const before = beforeStart(r.c, f.year)
+      const vendor = r.pastVendors.length
+        ? `<span class="text-violet-700 font-semibold">${esc(r.pastVendors.map((v) => v.name).join('・'))}</span>${before ? '' : `<span class="text-gray-400 mx-0.5">→</span>${esc(r.c.vendor_name || '業者未定')}`}`
+        : esc(r.c.vendor_name || '業者未定')
+      const rs = r.late ? STATUS.late : (r.diff + r.extra + r.pmiss) ? STATUS.check : r.doneCnt ? STATUS.ok : STATUS.none
+      return `<tr class="bk-work border-t border-gray-100 hover:bg-gray-50/60" data-p="${k}">
+      <td class="sticky left-0 z-10 bg-white pl-7 pr-2 py-0.5 whitespace-nowrap border-r border-gray-100 text-xs" title="${esc(r.c.work_name)}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}"><a href="/contracts/${r.c.id}" class="text-gray-800 hover:underline">${esc(r.c.work_name)}</a></td>
+      <td class="px-2 py-0.5 text-xs whitespace-nowrap max-w-[220px] truncate" title="${r.c.start_date ? esc(String(r.c.start_date).slice(0, 7).replace('-', '年')) + '月から：' + esc(r.c.vendor_name || '業者未定') : ''}">${typeChip(typeKey(r.c.contract_type))} <span class="text-gray-600">${vendor}</span></td>
+      ${r.cells.map((x) => detailCell(x, true)).join('')}
+      <td class="px-2 py-0.5 text-center text-xs whitespace-nowrap tabular-nums"><b class="${r.planCnt && r.doneCnt >= r.planCnt ? 'text-emerald-700' : ''}">${r.doneCnt}</b><span class="text-gray-400">/${r.planCnt}</span></td>
+      <td class="px-2 py-0.5 text-right text-xs whitespace-nowrap">${money2(r.actCost, r.planCost)}</td>
+      <td class="px-2 py-0.5 text-right text-xs whitespace-nowrap">${money2(r.actBill, r.planBill)}</td>
+      <td class="px-2 py-0.5 whitespace-nowrap"><span class="text-[10px] px-1 py-px rounded-full border ${rs.cls}" title="${esc(rs.tip)}">${rs.icon} ${rs.label}</span></td>
+    </tr>`
+    }).join('')
+    return head + works
   }).join('')
 
   const content = `
@@ -267,7 +286,10 @@ bukken.get('/', async (c) => {
     </div>
 
     <div class="flex items-center gap-x-3 gap-y-1 flex-wrap text-[11px] text-gray-500 bg-white border border-gray-100 rounded-lg px-3 py-1.5">
-      <span class="font-semibold text-gray-600">月のマス：</span>
+      <button type="button" onclick="BK.all(true)" class="px-2 py-0.5 border border-gray-300 rounded bg-white text-gray-700 hover:bg-gray-50">▼ すべて開く</button>
+      <button type="button" onclick="BK.all(false)" class="px-2 py-0.5 border border-gray-300 rounded bg-white text-gray-700 hover:bg-gray-50">▶ すべてたたむ</button>
+      <span class="text-gray-400">（青い物件の行を押すと、その物件だけたためます）</span>
+      <span class="font-semibold text-gray-600 ml-2">月のマス：</span>
       <span><span class="inline-block w-4 text-center rounded-sm bg-emerald-100 text-emerald-800">✓</span> 済</span>
       <span><span class="inline-block w-4 text-center rounded-sm bg-red-500 text-white font-bold">未</span> 予定の月を過ぎて未着</span>
       <span><span class="inline-block w-4 text-center rounded-sm bg-yellow-100 text-yellow-800">待</span> 先月分（請求待ち）</span>
@@ -282,21 +304,20 @@ bukken.get('/', async (c) => {
       <table class="w-full text-sm border-collapse">
         <thead class="bg-gray-50 text-[11px] text-gray-500 sticky top-0 z-20">
           <tr>
-            <th class="sticky left-0 z-30 bg-gray-50 px-2 py-1.5 text-left">物件</th>
-            <th class="px-2 py-1.5 text-left">担当</th>
-            <th class="px-2 py-1.5 text-left">区分</th>
-            <th class="px-2 py-1.5 text-left whitespace-nowrap"><div class="flex gap-px">${MONTHS.map((m) => `<span class="inline-block w-[18px] text-center ${f.year === curY && m === curM ? 'text-sky-700 font-bold' : ''}">${m}</span>`).join('')}</div></th>
+            <th class="sticky left-0 z-30 bg-gray-50 px-2 py-1.5 text-left whitespace-nowrap">物件 ／ 作業</th>
+            <th class="px-2 py-1.5 text-left whitespace-nowrap">区分 ／ 業者</th>
+            ${MONTHS.map((m) => `<th class="px-0 py-1.5 text-center w-8 ${f.year === curY && m === curM ? 'text-sky-700 font-bold bg-sky-50' : ''}">${m}月</th>`).join('')}
             <th class="px-2 py-1.5 text-center whitespace-nowrap" title="実績のあった回数／予定の回数">済/予定</th>
             <th class="px-2 py-1.5 text-right whitespace-nowrap" title="業者が受け取る額（税込）。上：実績、下：予定">業者への支払額</th>
             <th class="px-2 py-1.5 text-right whitespace-nowrap" title="管理組合が払う額（税込）。上：実績、下：予定">組合の支払額</th>
             <th class="px-2 py-1.5 text-left">状態</th>
           </tr>
         </thead>
-        <tbody>${body || '<tr><td colspan="8" class="px-3 py-8 text-center text-gray-400">該当する物件がありません</td></tr>'}</tbody>
+        <tbody>${body || '<tr><td colspan="18" class="px-3 py-8 text-center text-gray-400">該当する物件がありません</td></tr>'}</tbody>
         <tfoot class="bg-gray-50 text-xs sticky bottom-0 z-20 border-t-2 border-gray-300">
           <tr>
             <td class="sticky left-0 z-30 bg-gray-50 px-2 py-1 font-bold text-gray-700 whitespace-nowrap">合計 <span class="font-normal text-gray-500">${props.length}物件</span></td>
-            <td></td><td></td><td></td>
+            <td colspan="13"></td>
             <td class="px-2 py-1 text-center tabular-nums whitespace-nowrap"><b>${tot.doneCnt}</b><span class="text-gray-400">/${tot.planCnt}</span></td>
             <td class="px-2 py-1 text-right whitespace-nowrap">${money2(tot.actCost, tot.planCost)}</td>
             <td class="px-2 py-1 text-right whitespace-nowrap">${money2(tot.actBill, tot.planBill)}</td>
@@ -305,12 +326,29 @@ bukken.get('/', async (c) => {
         </tfoot>
       </table>
     </section>
+    <script>
+      window.BK = {
+        set: function (head, open) {
+          var k = head.getAttribute('data-k')
+          var rows = document.querySelectorAll('tr.bk-work')
+          for (var i = 0; i < rows.length; i++) if (rows[i].getAttribute('data-p') === k) rows[i].style.display = open ? '' : 'none'
+          var a = head.querySelector('.bk-arrow')
+          if (a) a.textContent = open ? '▼' : '▶'
+          head.setAttribute('data-open', open ? '1' : '0')
+        },
+        toggle: function (head) { this.set(head, head.getAttribute('data-open') === '0') },
+        all: function (open) {
+          var hs = document.querySelectorAll('tr.bk-head')
+          for (var i = 0; i < hs.length; i++) this.set(hs[i], open)
+        }
+      }
+    </script>
   </div>`
   return c.html(layout('物件ごとの年間計画（試作）', content, user, { compact: true }))
 })
 
 // 物件の詳細
-function detailCell(x: MCell): string {
+function detailCell(x: MCell, small = false): string {
   const allPast = x.acts.length > 0 && x.acts.every((a) => a.past)
   const src = allPast ? (PAST_SRC[x.acts[0].pastSrc || 'kanjo'] || PAST_SRC.kanjo) : null
   const MARK: Record<string, [string, string]> = {
@@ -330,7 +368,7 @@ function detailCell(x: MCell): string {
   const first = x.acts.find((a) => !a.past) || x.acts[0]
   const href = first ? (first.past ? `/proto/past/alias?a=${encodeURIComponent(first.alias || '')}` : `/applications/${first.application_id}`) : ''
   const inner = href ? `<a href="${href}" class="block hover:underline">${t}</a>` : t
-  return `<td class="px-0.5 py-0.5 text-center border-l border-gray-100" title="${esc(lines.join('\n'))}"><div class="mx-auto w-7 h-6 leading-6 text-xs rounded ${cls} ${x.fiscal ? 'ring-1 ring-purple-400' : ''} ${x.diff ? 'outline outline-1 outline-red-400' : ''}">${inner}</div></td>`
+  return `<td class="px-0.5 py-0.5 text-center border-l border-gray-100" title="${esc(lines.join('\n'))}"><div class="mx-auto ${small ? 'w-6 h-5 leading-5 text-[11px]' : 'w-7 h-6 leading-6 text-xs'} rounded ${cls} ${x.fiscal ? 'ring-1 ring-purple-400' : ''} ${x.diff ? 'outline outline-1 outline-red-400' : ''}">${inner}</div></td>`
 }
 
 bukken.get('/:id', async (c) => {
@@ -375,7 +413,7 @@ bukken.get('/:id', async (c) => {
       <td class="sticky left-0 z-10 bg-white px-2 py-1 border-r border-gray-100 whitespace-nowrap" title="${esc(r.c.work_name)}${r.c.work_detail ? '（' + esc(r.c.work_detail) + '）' : ''}"><a href="/contracts/${r.c.id}" class="font-semibold text-gray-800 hover:underline">${esc(r.c.work_name)}</a></td>
       <td class="px-2 py-1">${typeChip(t)}</td>
       <td class="px-2 py-1 text-xs text-gray-600 whitespace-nowrap max-w-[220px] truncate" title="${r.c.start_date ? esc(String(r.c.start_date).slice(0, 7).replace('-', '年')) + '月から：' + esc(r.c.vendor_name || '業者未定') : ''}">${vendor}</td>
-      ${r.cells.map(detailCell).join('')}
+      ${r.cells.map((x) => detailCell(x)).join('')}
       <td class="px-2 py-1 text-center text-xs whitespace-nowrap tabular-nums border-l border-gray-200"><b class="${r.planCnt && r.doneCnt >= r.planCnt ? 'text-emerald-700' : ''}">${r.doneCnt}</b><span class="text-gray-400">/${r.planCnt}</span></td>
       <td class="px-2 py-1 text-right text-xs whitespace-nowrap">${money2(r.actCost, r.planCost)}</td>
       <td class="px-2 py-1 text-right text-xs whitespace-nowrap">${money2(r.actBill, r.planBill)}</td>
